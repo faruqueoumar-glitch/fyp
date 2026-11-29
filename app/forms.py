@@ -141,6 +141,24 @@ class MedicationForm(forms.ModelForm):
         widget=forms.Select(attrs={'class': SELECT_CLASS})
     )
 
+    def __init__(self, *args, **kwargs):
+        pharmacy = kwargs.pop('pharmacy', None)
+        super().__init__(*args, **kwargs)
+        if pharmacy is not None:
+            sup_qs = Supplier.all_objects.filter(pharmacy=pharmacy).order_by('name')
+            sec_qs = PharmacySection.all_objects.filter(pharmacy=pharmacy).order_by('name')
+            if not sup_qs.exists():
+                sup_qs = Supplier.all_objects.all().order_by('name')
+            if not sec_qs.exists():
+                sec_qs = PharmacySection.all_objects.all().order_by('name')
+        else:
+            sup_qs = Supplier.all_objects.all().order_by('name')
+            sec_qs = PharmacySection.all_objects.all().order_by('name')
+        self.fields['supplier'].queryset = sup_qs
+        self.fields['section'].queryset = sec_qs
+        self.fields['supplier'].required = False
+        self.fields['section'].required = False
+
     class Meta:
         model = Medication
         fields = [

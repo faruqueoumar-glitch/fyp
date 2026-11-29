@@ -780,6 +780,7 @@ class SalesTransaction(PharmacyOwnedModel):
     prescriber_reg_no = models.CharField(max_length=100, blank=True, help_text="Prescriber MDCN / PCN registration number")
     health_facility = models.CharField(max_length=200, blank=True, help_text="Hospital or clinic issuing prescription")
     notes = models.TextField(blank=True)
+    is_synced = models.BooleanField(default=False, db_index=True)
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

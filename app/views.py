@@ -1144,11 +1144,20 @@ def medications_list_view(request):
 
 @require_permission('configure_system')
 def add_medication_view(request):
-    ensure_master_defaults()
-    if getattr(request, 'pharmacy', None) and getattr(request.pharmacy, 'activation_status', 'DEMO') != 'ACTIVE':
+    pharmacy = getattr(request, 'pharmacy', None) or getattr(getattr(request, 'user', None), 'pharmacy', None)
+    if pharmacy is not None:
+        if PharmacySection.all_objects.filter(pharmacy=pharmacy).count() == 0:
+            for s in DEFAULT_SECTIONS:
+                PharmacySection.all_objects.get_or_create(pharmacy=pharmacy, code=s['code'], defaults=s)
+        if Supplier.all_objects.filter(pharmacy=pharmacy).count() == 0:
+            for sup in DEFAULT_SUPPLIERS:
+                Supplier.all_objects.get_or_create(pharmacy=pharmacy, name=sup['name'], defaults=sup)
+    else:
+        ensure_master_defaults()
+    if pharmacy and getattr(pharmacy, 'activation_status', 'DEMO') != 'ACTIVE':
         messages.warning(request, 'Live stock uploads are locked in Demo Sandbox mode. Submit your branch for Founder activation on the Dashboard to unlock live inventory.')
         return redirect('dashboard')
-    form = MedicationForm(request.POST or None)
+    form = MedicationForm(request.POST or None, pharmacy=pharmacy)
     if request.method == 'POST' and form.is_valid():
         med = form.save()
         log_audit_trail(request, 'CONFIG_CHANGE', 'Medication', med.id, {}, {'name': med.name, 'sku': med.sku}, 'New Drug Registered')

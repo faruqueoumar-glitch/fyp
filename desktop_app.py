@@ -148,6 +148,45 @@ class DesktopAPI:
         _open_file(html_path)
         return str(html_path)
 
+    def sync_now(self, cloud_base_url: str, device_id: str, pharmacy_id: int, last_sync_timestamp: str = "") -> dict:
+        from app.sync_client import sync_transactions_with_cloud
+        return sync_transactions_with_cloud(
+            cloud_base_url=cloud_base_url,
+            device_id=device_id,
+            pharmacy_id=int(pharmacy_id),
+            last_sync_timestamp=last_sync_timestamp,
+        )
+
+    def login_and_sync_cloud(self, cloud_base_url: str, username: str, password: str) -> dict:
+        import json
+        from urllib.request import Request, urlopen
+        from app.sync_client import save_cloud_login_bundle
+
+        req = Request(
+            f"{cloud_base_url.rstrip('/')}/api/auth/offline-login-sync/",
+            data=json.dumps({"username": username, "password": password}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req, timeout=12) as resp:
+            bundle = json.loads(resp.read().decode("utf-8"))
+
+        user = save_cloud_login_bundle(bundle)
+        return {
+            "status": "ok",
+            "username": user.username,
+            "pharmacy_id": bundle.get("pharmacy_id"),
+            "transactions_synced": len(bundle.get("transactions", [])),
+        }
+
+    def link_account_to_cloud(self, cloud_base_url: str, username: str) -> dict:
+        from django.contrib.auth import get_user_model
+        from app.sync_client import link_offline_user_to_cloud
+
+        User = get_user_model()
+        user = User.objects.get(username=username)
+        return link_offline_user_to_cloud(cloud_base_url=cloud_base_url, user=user)
+
 
 def start_server():
     call_command("migrate", interactive=False)

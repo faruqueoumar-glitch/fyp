@@ -337,16 +337,79 @@
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
         </svg>
       </span>
-    <!-- Sync Status Pill -->
-    <div id="syncPill" class="fixed top-4 left-1/4 -translate-x-1/4 z-50 px-4 py-2 rounded-full bg-slate-100 text-slate-600 text-sm font-medium shadow-md transition-colors duration-300 opacity-0 scale-95">
-      <span id="syncPillText" class="flex items-center gap-2">
+    <!-- Manual Sync Button & Sync Status Pill -->
+    <div id="syncPill" class="fixed top-4 left-1/4 -translate-x-1/4 z-50 px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-sm font-medium shadow-md transition-all duration-300 opacity-100 scale-100 flex items-center gap-2">
+      <span id="syncPillText" class="flex items-center gap-1.5">
         Local Offline
         <svg id="syncIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a2 2 0 01-2 2 2 2 0 01-2-2h-2v4a2 2 0 01-2 2 2 2 0 01-2-2h-2v-4a2 2 0 01-2-2 2 2 0 012-2h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v-4a2 2 0 012h2v4a2 2 0 012 2 2 2 0 01-2h-2z"/>
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
         </svg>
       </span>
+      <button
+        type="button"
+        id="manual-sync-btn"
+        data-cloud-url="https://pharmaauditos.pythonanywhere.com"
+        data-device-id="{{ request.session.device_id|default:'desktop-local' }}"
+        data-pharmacy-id="{{ active_pharmacy_id|default:request.user.pharmacy_id|default:'' }}"
+        onclick="handleManualSync(this, {
+          cloudUrl: this.dataset.cloudUrl,
+          deviceId: this.dataset.deviceId,
+          pharmacyId: this.dataset.pharmacyId
+        })"
+        class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+      >
+        Sync
+      </button>
     </div>
 
+    <script>
+    async function handleManualSync(buttonEl, { cloudUrl, deviceId, pharmacyId, lastSync = "" }) {
+      const pill = document.getElementById("syncPill");
+      const pillText = document.getElementById("syncPillText");
+      const icon = document.getElementById("syncIcon");
+      const setStatus = (label, cls, spinning = false) => {
+        if (pill && cls) {
+          pill.className = `fixed top-4 left-1/4 -translate-x-1/4 z-50 px-3 py-1.5 rounded-full text-sm font-medium shadow-md transition-all duration-300 opacity-100 scale-100 flex items-center gap-2 ${cls}`;
+        }
+        if (pillText && pillText.firstChild && pillText.firstChild.nodeType === Node.TEXT_NODE) {
+          pillText.firstChild.nodeValue = ` ${label} `;
+        }
+        if (icon) {
+          icon.classList.toggle("animate-spin", spinning);
+        }
+      };
+
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.sync_now) {
+        setStatus("Desktop API Unavailable", "bg-amber-100 text-amber-800");
+        return;
+      }
+      if (!pharmacyId) {
+        setStatus("No Active Pharmacy", "bg-amber-100 text-amber-800");
+        return;
+      }
+
+      const origBtnText = buttonEl.textContent.trim();
+      buttonEl.disabled = true;
+      buttonEl.textContent = "Syncing...";
+      setStatus("Syncing...", "bg-sky-100 text-sky-800", true);
+
+      try {
+        const res = await window.pywebview.api.sync_now(cloudUrl, deviceId, pharmacyId, lastSync);
+        if (res && res.status === "ok") {
+          setStatus(`Synced (${res.pushed}↑ / ${res.pulled}↓)`, "bg-emerald-100 text-emerald-800", false);
+        } else if (res && res.status === "offline") {
+          setStatus("Offline — Queued", "bg-amber-100 text-amber-800", false);
+        } else {
+          setStatus((res && res.error) || "Sync Failed", "bg-rose-100 text-rose-800", false);
+        }
+      } catch (err) {
+        setStatus("Sync Error", "bg-rose-100 text-rose-800", false);
+      } finally {
+        buttonEl.disabled = false;
+        buttonEl.textContent = origBtnText;
+      }
+    }
+    </script>
 
 
     <!-- Service Worker Registration -->

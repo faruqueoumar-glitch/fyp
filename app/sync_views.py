@@ -248,3 +248,122 @@ class SyncStatusView(View):
             "status": status, "last_sync_timestamp": last_ts.isoformat() + "Z" if last_ts else None,
             "last_action": last_action, "pharmacy_id": pharmacy_id,
         })
+
+
+import json
+from django.contrib.auth import authenticate, get_user_model
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class OfflineLoginSyncView(View):
+    """POST /api/auth/offline-login-sync/
+    Authenticates a cloud account online and returns user profile + password hash
+    + that user's SalesTransaction records so local db.sqlite3 can support offline login.
+    """
+
+    def post(self, request, *args, **kwargs):
+        try:
+            payload = json_body_decode(request.body)
+        except Exception:
+            return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+        username = (payload.get("username") or "").strip()
+        password = payload.get("password") or ""
+
+        user = authenticate(request, username=username, password=password)
+        if user is None:
+            return JsonResponse({"error": "Invalid credentials"}, status=401)
+
+        from .models import SalesTransaction
+
+        pharmacy_id = getattr(user, "pharmacy_id", None)
+        qs = SalesTransaction.objects.filter(pharmacist=user)
+        if pharmacy_id:
+            qs = qs.filter(pharmacy_id=pharmacy_id)
+
+        transactions = [
+            {
+                "uuid": str(getattr(tx, "uuid", tx.pk)),
+                "transaction_ref": tx.transaction_ref,
+                "total_amount_naira": str(tx.total_amount_naira),
+                "payment_method": tx.payment_method,
+                "buyer_type": getattr(tx, "buyer_type", "END_USER"),
+                "updated_at": tx.updated_at.isoformat() if getattr(tx, "updated_at", None) else None,
+            }
+            for tx in qs.order_by("-created_at")
+        ]
+
+        return JsonResponse({
+            "status": "ok",
+            "pharmacy_id": pharmacy_id,
+            "user": {
+                "username": user.username,
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "password_hash": user.password,  # Pre-hashed Django string; serve over HTTPS only
+                "is_active": user.is_active,
+            },
+            "transactions": transactions,
+        })
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class LinkOfflineAccountView(View):
+    """POST /api/auth/link-offline-account/
+    Links/creates an offline-created account on the cloud over HTTPS (using Django password_hash,
+    never plaintext) so the user can sign in online and use online password reset later.
+    """
+
+    def post(self, request, *args, **kwargs):
+        try:
+            payload = json_body_decode(request.body)
+        except Exception:
+            return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+        username = (payload.get("username") or "").strip()
+        password_hash = (payload.get("password_hash") or "").strip()
+        email = (payload.get("email") or "").strip()
+        first_name = (payload.get("first_name") or "").strip()
+        last_name = (payload.get("last_name") or "").strip()
+
+        if not username or not password_hash:
+            return JsonResponse({"error": "username and password_hash are required"}, status=400)
+
+        pharmacy_id = None
+        with pharmacy_context():
+            pharmacy_id = pharmacy_context.get_current_pharmacy_id()
+        pharmacy_id = pharmacy_id or payload.get("pharmacy_id")
+        if not pharmacy_id:
+            return JsonResponse({"error": "No pharmacy context"}, status=400)
+
+        User = get_user_model()
+        with pharmacy_context(pharmacy_id):
+            user, created = User.objects.get_or_create(
+                username=username,
+                defaults={
+                    "email": email,
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "pharmacy_id": pharmacy_id,
+                    "password": password_hash,
+                },
+            )
+            if not created:
+                user.password = password_hash
+                if email:
+                    user.email = email
+                if first_name:
+                    user.first_name = first_name
+                if last_name:
+                    user.last_name = last_name
+                user.save(update_fields=["password", "email", "first_name", "last_name"])
+
+        return JsonResponse({
+            "status": "ok",
+            "created": created,
+            "username": user.username,
+            "pharmacy_id": pharmacy_id,
+        })

@@ -1,6 +1,12 @@
 from django.urls import path
 from . import views
-from .sync_views import SyncPushView, SyncPullView, SyncStatusView
+from .sync_views import (
+    LinkOfflineAccountView,
+    OfflineLoginSyncView,
+    SyncPullView,
+    SyncPushView,
+    SyncStatusView,
+)
 
 urlpatterns = [
     # Dashboard & Auth
@@ -33,6 +39,8 @@ urlpatterns = [
     path('api/sync/push/', SyncPushView.as_view(), name='sync_push'),
     path('api/sync/pull/', SyncPullView.as_view(), name='sync_pull'),
     path('api/sync/status/', SyncStatusView.as_view(), name='sync_status'),
+    path('api/auth/offline-login-sync/', OfflineLoginSyncView.as_view(), name='offline_login_sync'),
+    path('api/auth/link-offline-account/', LinkOfflineAccountView.as_view(), name='link_offline_account'),
 
     # Master Data & User Management (Sections, Suppliers, Users)
     path('sections/', views.sections_list_view, name='sections_list'),
