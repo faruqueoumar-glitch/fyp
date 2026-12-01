@@ -62,6 +62,102 @@
   <body
     class="h-full font-sans antialiased text-slate-900 bg-slate-50 selection:bg-slate-900 selection:text-white"
   >
+    <!-- Manual Sync Button & Sync Status Pill -->
+    {% if request.resolver_match.url_name not in 'login register password_reset password_reset_done password_reset_confirm password_reset_complete account_guide' %}
+    <div id="syncPill" style="position: fixed; bottom: 18px; right: 20px; z-index: 9999; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9999px; background: rgba(15, 23, 42, 0.94); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22); font-size: 12px; font-weight: 600; letter-spacing: 0.01em;">
+      <span id="syncPillText" style="display: inline-flex; align-items: center; gap: 6px; color: #f8fafc;">
+        Local Offline
+        <svg id="syncIcon" style="width: 14px; height: 14px; color: #34d399;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      </span>
+      <button
+        type="button"
+        id="manual-sync-btn"
+        data-cloud-url="https://pharmaauditos.pythonanywhere.com"
+        data-device-id="{{ request.session.device_id|default:'desktop-local' }}"
+        data-pharmacy-id="{{ active_pharmacy_id|default:'' }}{% if not active_pharmacy_id and request.user.is_authenticated %}{{ request.user.pharmacy_id|default:'' }}{% endif %}"
+        onclick="handleManualSync(this, {
+          cloudUrl: this.dataset.cloudUrl,
+          deviceId: this.dataset.deviceId,
+          pharmacyId: this.dataset.pharmacyId
+        })"
+        style="padding: 3px 10px; border-radius: 9999px; background-color: #059669; color: #ffffff; font-size: 11px; font-weight: 700; border: none; cursor: pointer;"
+      >
+        Sync
+      </button>
+    </div>
+    {% endif %}
+
+    <script>
+    async function handleManualSync(buttonEl, { cloudUrl, deviceId, pharmacyId, lastSync = "" }) {
+      const pill = document.getElementById("syncPill");
+      const pillText = document.getElementById("syncPillText");
+      const icon = document.getElementById("syncIcon");
+      const setStatus = (label, bg, fg, border, spinning = false) => {
+        if (pill) {
+          pill.style.backgroundColor = bg;
+          pill.style.color = fg;
+          pill.style.borderColor = border;
+        }
+        if (pillText) {
+          pillText.style.color = fg;
+          if (pillText.firstChild && pillText.firstChild.nodeType === Node.TEXT_NODE) {
+            pillText.firstChild.nodeValue = ` ${label} `;
+          }
+        }
+        if (icon) {
+          icon.classList.toggle("animate-spin", spinning);
+        }
+      };
+
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.sync_now) {
+        setStatus("Desktop API Unavailable", "#fef3c7", "#92400e", "#f59e0b");
+        return;
+      }
+      if (!pharmacyId) {
+        setStatus("No Active Pharmacy", "#fef3c7", "#92400e", "#f59e0b");
+        return;
+      }
+
+      const origBtnText = buttonEl.textContent.trim();
+      buttonEl.disabled = true;
+      buttonEl.textContent = "Cloud Login...";
+      setStatus("Sign in to Cloud DB first", "#fef3c7", "#92400e", "#f59e0b", false);
+
+      const loginUrl = `${cloudUrl.replace(/\/+$/, "")}/login/?next=${encodeURIComponent("/dashboard/")}`;
+      const confirmed = window.confirm(
+        "To protect your pharmacy records and confirm your cloud save, sign in to your PharmaAudit Cloud account first. Open cloud login now?"
+      );
+      if (!confirmed) {
+        setStatus("Cloud Sign-In Cancelled", "#fef3c7", "#92400e", "#f59e0b", false);
+        buttonEl.disabled = false;
+        buttonEl.textContent = origBtnText;
+        return;
+      }
+      window.open(loginUrl, "_blank", "noopener,noreferrer");
+
+      buttonEl.textContent = "Syncing...";
+      setStatus("Pushing to Cloud DB...", "#e0f2fe", "#075985", "#38bdf8", true);
+
+      try {
+        const res = await window.pywebview.api.sync_now(cloudUrl, deviceId, pharmacyId, lastSync);
+        if (res && res.status === "ok") {
+          setStatus(`Saved to Cloud DB (${res.pushed}↑ / ${res.pulled}↓)`, "#d1fae5", "#065f46", "#10b981", false);
+        } else if (res && res.status === "offline") {
+          setStatus("Offline — Saved Locally & Queued", "#fef3c7", "#92400e", "#f59e0b", false);
+        } else {
+          setStatus((res && res.error) || "Cloud Login / Sync Required", "#ffe4e6", "#9f1239", "#f43f5e", false);
+        }
+      } catch (err) {
+        setStatus("Sync Error", "#ffe4e6", "#9f1239", "#f43f5e", false);
+      } finally {
+        buttonEl.disabled = false;
+        buttonEl.textContent = origBtnText;
+      }
+    }
+    </script>
+
     <!-- Flash Messages Toast System -->
     {% if messages %}
     <div
@@ -258,7 +354,10 @@
       {% if user.is_authenticated %}
       document.addEventListener("DOMContentLoaded", function() {
         fetch("{% url 'notifications:unread_count' %}")
-          .then(res => res.json())
+          .then(res => {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
           .then(data => {
             const badge = document.getElementById("notificationBadge");
             if (badge && data.unread_count > 0) {
@@ -337,82 +436,7 @@
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
         </svg>
       </span>
-    <!-- Manual Sync Button & Sync Status Pill -->
-    <div id="syncPill" class="fixed top-4 left-1/4 -translate-x-1/4 z-50 px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-sm font-medium shadow-md transition-all duration-300 opacity-100 scale-100 flex items-center gap-2">
-      <span id="syncPillText" class="flex items-center gap-1.5">
-        Local Offline
-        <svg id="syncIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-      </span>
-      <button
-        type="button"
-        id="manual-sync-btn"
-        data-cloud-url="https://pharmaauditos.pythonanywhere.com"
-        data-device-id="{{ request.session.device_id|default:'desktop-local' }}"
-        data-pharmacy-id="{{ active_pharmacy_id|default:request.user.pharmacy_id|default:'' }}"
-        onclick="handleManualSync(this, {
-          cloudUrl: this.dataset.cloudUrl,
-          deviceId: this.dataset.deviceId,
-          pharmacyId: this.dataset.pharmacyId
-        })"
-        class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
-      >
-        Sync
-      </button>
-    </div>
-
-    <script>
-    async function handleManualSync(buttonEl, { cloudUrl, deviceId, pharmacyId, lastSync = "" }) {
-      const pill = document.getElementById("syncPill");
-      const pillText = document.getElementById("syncPillText");
-      const icon = document.getElementById("syncIcon");
-      const setStatus = (label, cls, spinning = false) => {
-        if (pill && cls) {
-          pill.className = `fixed top-4 left-1/4 -translate-x-1/4 z-50 px-3 py-1.5 rounded-full text-sm font-medium shadow-md transition-all duration-300 opacity-100 scale-100 flex items-center gap-2 ${cls}`;
-        }
-        if (pillText && pillText.firstChild && pillText.firstChild.nodeType === Node.TEXT_NODE) {
-          pillText.firstChild.nodeValue = ` ${label} `;
-        }
-        if (icon) {
-          icon.classList.toggle("animate-spin", spinning);
-        }
-      };
-
-      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.sync_now) {
-        setStatus("Desktop API Unavailable", "bg-amber-100 text-amber-800");
-        return;
-      }
-      if (!pharmacyId) {
-        setStatus("No Active Pharmacy", "bg-amber-100 text-amber-800");
-        return;
-      }
-
-      const origBtnText = buttonEl.textContent.trim();
-      buttonEl.disabled = true;
-      buttonEl.textContent = "Syncing...";
-      setStatus("Syncing...", "bg-sky-100 text-sky-800", true);
-
-      try {
-        const res = await window.pywebview.api.sync_now(cloudUrl, deviceId, pharmacyId, lastSync);
-        if (res && res.status === "ok") {
-          setStatus(`Synced (${res.pushed}↑ / ${res.pulled}↓)`, "bg-emerald-100 text-emerald-800", false);
-        } else if (res && res.status === "offline") {
-          setStatus("Offline — Queued", "bg-amber-100 text-amber-800", false);
-        } else {
-          setStatus((res && res.error) || "Sync Failed", "bg-rose-100 text-rose-800", false);
-        }
-      } catch (err) {
-        setStatus("Sync Error", "bg-rose-100 text-rose-800", false);
-      } finally {
-        buttonEl.disabled = false;
-        buttonEl.textContent = origBtnText;
-      }
-    }
-    </script>
-
-
-    <!-- Service Worker Registration -->
+<!-- Service Worker Registration -->
     <script>
     // Register service worker for PWA offline support
     if ('serviceWorker' in navigator) {

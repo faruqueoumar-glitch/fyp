@@ -440,11 +440,11 @@ def login_view(request):
 
         if user is None:
             messages.error(request, 'Invalid email/PHA.OS/ ID or password.')
-            return render(request, 'auth/login.html', {'form': form})
+            return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
 
         if not user.is_active:
             messages.error(request, 'Your account is suspended. Contact your Branch Admin or Platform Founder.')
-            return render(request, 'auth/login.html', {'form': form})
+            return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
 
         if user.is_superuser:
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
@@ -463,11 +463,11 @@ def login_view(request):
         else:
             if user.pharmacy is None:
                 messages.error(request, 'No pharmacy branch is assigned to this account.')
-                return render(request, 'auth/login.html', {'form': form})
+                return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
 
             if not user.pharmacy.is_active:
                 messages.error(request, 'Your pharmacy branch is currently suspended. Contact Platform Support.')
-                return render(request, 'auth/login.html', {'form': form})
+                return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
 
             with pharmacy_context(user.pharmacy_id):
                 login(request, user, backend='django.contrib.auth.backends.ModelBackend')
@@ -496,9 +496,13 @@ def login_view(request):
             return redirect('founder_dashboard')
         return redirect('dashboard')
 
-    return render(request, 'auth/login.html', {'form': form})
+    return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
 
 
+
+
+def account_guide_view(request):
+    return render(request, 'account_guide.html')
 def register_view(request):
     if request.user.is_authenticated:
         if request.user.is_admin:

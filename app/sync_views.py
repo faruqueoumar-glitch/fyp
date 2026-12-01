@@ -1,3 +1,5 @@
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from django.views import View
 import json
@@ -19,6 +21,7 @@ def json_body_decode(body):
         return {}
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SyncPushView(View):
     """POST /api/sync/push/"""
 
@@ -38,6 +41,8 @@ class SyncPushView(View):
         pharmacy_id = None
         with pharmacy_context():
             pharmacy_id = pharmacy_context.get_current_pharmacy_id()
+        if not pharmacy_id:
+            pharmacy_id = payload.get("pharmacy_id") or request.headers.get("X-Pharmacy-ID")
 
         if not pharmacy_id:
             return JsonResponse({"error": "No pharmacy context"}, status=400)
@@ -170,6 +175,7 @@ class SyncPushView(View):
         })
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SyncPullView(View):
     """GET /api/sync/pull/"""
 
@@ -215,6 +221,7 @@ class SyncPullView(View):
                              "server_timestamp": datetime.utcnow().isoformat() + "Z"})
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SyncStatusView(View):
     """GET /api/sync/status/"""
 
@@ -257,6 +264,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 
 @method_decorator(csrf_exempt, name="dispatch")
+@method_decorator(csrf_exempt, name='dispatch')
 class OfflineLoginSyncView(View):
     """POST /api/auth/offline-login-sync/
     Authenticates a cloud account online and returns user profile + password hash
@@ -311,6 +319,7 @@ class OfflineLoginSyncView(View):
 
 
 @method_decorator(csrf_exempt, name="dispatch")
+@method_decorator(csrf_exempt, name='dispatch')
 class LinkOfflineAccountView(View):
     """POST /api/auth/link-offline-account/
     Links/creates an offline-created account on the cloud over HTTPS (using Django password_hash,

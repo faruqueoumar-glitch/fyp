@@ -109,20 +109,26 @@ def sync_transactions_with_cloud(
                 for tx in unsynced_qs
             ]
 
-        push_resp = _post_json(
-            f"{base}/api/sync/push/",
-            {
-                "device_id": device_id,
-                "pharmacy_id": pharmacy_id,
-                "tables": {"salestransaction": tx_rows},
-            },
-        )
+        batch_size = 50
+        acked_uuids = []
+        for idx in range(0, len(tx_rows), batch_size):
+            batch = tx_rows[idx : idx + batch_size]
+            push_resp = _post_json(
+                f"{base}/api/sync/push/",
+                {
+                    "device_id": device_id,
+                    "pharmacy_id": pharmacy_id,
+                    "tables": {"salestransaction": batch},
+                },
+            )
+            batch_acked = push_resp.get("acked_uuids") or [row["uuid"] for row in batch]
+            acked_uuids.extend(batch_acked)
 
         with pharmacy_context(pharmacy_id):
-            if tx_rows:
+            if acked_uuids:
                 SalesTransaction.objects.filter(
                     pharmacy_id=pharmacy_id,
-                    uuid__in=[row["uuid"] for row in tx_rows],
+                    uuid__in=acked_uuids,
                 ).update(is_synced=True)
 
         query = f"?last_sync_timestamp={last_sync_timestamp}" if last_sync_timestamp else ""

@@ -1,0 +1,174 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Before You Create Your Account | PharmaAudit OS{% endblock %}
+
+{% block main_content %}
+<div class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+  <div class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+    <div>
+      <a href="{% url 'home' %}" class="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800">
+        &larr; Back to Front Page
+      </a>
+      <h1 class="mt-1 text-2xl font-bold text-slate-900">Before You Create Your Account</h1>
+      <p class="mt-1 text-sm text-slate-600">
+        See how offline work, cloud syncing, and linking an existing cloud account work in everyday terms.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <a href="{% url 'register' %}" class="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 transition">
+        Create Pharmacy Account
+      </a>
+      <a href="{% url 'login' %}" class="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition">
+        Sign In
+      </a>
+    </div>
+  </div>
+
+<div class="rounded-3xl border border-slate-200 bg-slate-100/90 p-6 sm:p-8 shadow-sm">
+  <div class="text-center max-w-2xl mx-auto mb-6">
+    <h2 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+      Prepare Your Accounts for Synced Operations
+    </h2>
+    <p class="mt-1.5 text-sm text-slate-600">
+      Use these actions before you create or link your PharmaAudit accounts.
+    </p>
+  </div>
+
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+    <div class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div>
+        <h3 class="text-lg font-bold text-slate-900">1. Sync Cloud to Offline</h3>
+        <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+          Pull data from your PharmaAudit cloud account to initialize or update this offline desktop application.
+        </p>
+        <div class="my-6 flex items-center justify-center gap-4 py-3 text-slate-700">
+          <span class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 font-bold text-xs">CLOUD</span>
+          <span class="text-emerald-600 font-extrabold text-2xl">&rarr;</span>
+          <span class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs">DESKTOP</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        id="btnSyncCloudToOffline"
+        onclick="paHandleCloudToOffline()"
+        class="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-4 text-sm transition cursor-pointer"
+      >
+        Sync Cloud to Offline
+      </button>
+    </div>
+
+    <div class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div>
+        <h3 class="text-lg font-bold text-slate-900">2. Sync Offline to Cloud</h3>
+        <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+          Push local records and changes from this offline app up to your PharmaAudit cloud account.
+        </p>
+        <div class="my-6 flex items-center justify-center gap-4 py-3 text-slate-700">
+          <span class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs">DESKTOP</span>
+          <span class="text-emerald-600 font-extrabold text-2xl">&rarr;</span>
+          <span class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 font-bold text-xs">CLOUD</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        id="btnSyncOfflineToCloud"
+        onclick="paHandleOfflineToCloud()"
+        class="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-4 text-sm transition cursor-pointer"
+      >
+        Sync Offline to Cloud
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+function paNotify(msg, isError) {
+  if (typeof window.__paShowToast === 'function') {
+    window.__paShowToast(msg, !!isError);
+  }
+  let box = document.getElementById('paSyncStatusBanner');
+  if (!box) {
+    const anchor = document.getElementById('btnSyncCloudToOffline');
+    const container = anchor ? anchor.closest('.rounded-3xl') : null;
+    if (!container) return;
+    box = document.createElement('div');
+    box.id = 'paSyncStatusBanner';
+    box.className = 'mt-4 rounded-xl px-4 py-3 text-sm font-medium border transition';
+    container.appendChild(box);
+  }
+  box.className = isError
+    ? 'mt-4 rounded-xl px-4 py-3 text-sm font-medium border border-rose-200 bg-rose-50 text-rose-800'
+    : 'mt-4 rounded-xl px-4 py-3 text-sm font-medium border border-emerald-200 bg-emerald-50 text-emerald-900';
+  box.textContent = msg;
+}
+
+function paGetCloudUrl() {
+  const pill = document.getElementById('syncPill');
+  const fromPill = pill ? (pill.getAttribute('data-cloud-url') || '').trim() : '';
+  return fromPill || 'https://pharmaauditos.pythonanywhere.com';
+}
+
+function paHandleCloudToOffline() {
+  const targetUrl = paGetCloudUrl().replace(/\/+$/, '') + '/login/?next=' + encodeURIComponent('/dashboard/');
+  try {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external_url === 'function') {
+      paNotify('Opened external browser for cloud sign-in (' + targetUrl + '). Sign in there, then return here.', false);
+      window.pywebview.api.open_external_url(targetUrl);
+    } else {
+      paNotify('Opened cloud sign-in in a new tab (' + targetUrl + ').', false);
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+  } catch (err) {
+    paNotify('Could not open cloud sign-in: ' + err, true);
+  }
+}
+
+async function paHandleOfflineToCloud() {
+  const cloudUrl = paGetCloudUrl();
+  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.sync_now === 'function') {
+    paNotify('Syncing offline records to cloud...', false);
+    try {
+      const res = await window.pywebview.api.sync_now(cloudUrl, 'desktop-local', 0, '');
+      if (res && res.status === 'ok') {
+        paNotify('Offline records synced to cloud.', false);
+      } else {
+        paNotify((res && res.error) || 'Cloud sign-in required before syncing offline changes.', true);
+      }
+    } catch (err) {
+      paNotify('Sync error: ' + err, true);
+    }
+  } else {
+    paHandleCloudToOffline();
+  }
+}
+</script>
+
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h3 class="text-base font-bold text-slate-900">Works Even With No Internet</h3>
+      <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+        Your desktop app runs every day even when the internet is off, keeping your sales and stock updates safe on your computer so nothing goes missing.
+      </p>
+    </div>
+    <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h3 class="text-base font-bold text-slate-900">Offline &amp; Cloud Accounts Stay Matched</h3>
+      <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+        You can use both offline and cloud access and push your work to the cloud so your records stay smooth and consistent.
+      </p>
+    </div>
+    <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h3 class="text-base font-bold text-slate-900">Safe From Loss &amp; Viewable Anywhere</h3>
+      <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+        Signing in to your cloud account before pushing to the cloud protects your records and keeps a safe copy online so you can view them from anywhere.
+      </p>
+    </div>
+    <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h3 class="text-base font-bold text-slate-900">Already Have a Cloud Account?</h3>
+      <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+        Verify your cloud sign-in to link your cloud account onto this offline app—and return to offline mode anytime.
+      </p>
+    </div>
+  </div>
+</div>
+{% endblock %}

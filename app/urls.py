@@ -18,6 +18,7 @@ urlpatterns = [
     path('login/', views.login_view, name='login'),
     path('signout/', views.logout_view, name='signout'),
     path('register/', views.register_view, name='register'),
+    path('account-guide/', views.account_guide_view, name='account_guide'),
 
     # Password Reset URLs (self-service, multi-tenant safe)
     path('password-reset/', views.password_reset_view, name='password_reset'),

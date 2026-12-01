@@ -64,6 +64,43 @@ DESKTOP_BRIDGE_JS = """
   }
   window.__paShowToast = showToast;
 
+  document.addEventListener('click', function(e) {
+    var link = e.target.closest('a[href]');
+    if (!link) return;
+    var href = (link.getAttribute('href') || '').trim();
+    if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+    try {
+      var parsed = new URL(href, window.location.origin);
+      if (parsed.origin !== window.location.origin || link.getAttribute('target') === '_blank') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.open_external_url) {
+          window.pywebview.api.open_external_url(parsed.toString());
+        } else {
+          window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+        }
+      }
+    } catch (_) {}
+  }, true);
+
+
+    function makeLink(label, href) {
+      var a = document.createElement('a');
+      a.textContent = label;
+      a.href = href;
+      a.style.cssText = 'padding:4px 9px;border-radius:9999px;text-decoration:none;background:rgba(16,185,129,0.2);color:#a7f3d0;font-size:11px;font-weight:600;';
+      return a;
+    }
+
+    bar.appendChild(makeBtn('← Back', function() { window.history.back(); }));
+    bar.appendChild(makeBtn('Forward →', function() { window.history.forward(); }));
+    bar.appendChild(makeLink('Sign In', '/login/'));
+    bar.appendChild(makeLink('Register', '/register/'));
+    bar.appendChild(makeLink('Guide', '/account-guide/'));
+    document.body.appendChild(bar);
+  }
+
+
   // Intercept CSV / report export links so they save directly to ~/Downloads without triggering PyQt6's broken setPath()
   document.addEventListener('click', function(e) {
     var link = e.target.closest('a[href]');
@@ -125,9 +162,44 @@ def _open_file(path: Path) -> None:
         pass
 
 
+SYNC_CONFIG_PATH = DATA_DIR / "sync_config.json"
+
+
+def _read_sync_config() -> dict:
+    import json
+    default_cfg = {"mode": "manual", "interval_seconds": 180}
+    if not SYNC_CONFIG_PATH.exists():
+        return default_cfg
+    try:
+        data = json.loads(SYNC_CONFIG_PATH.read_text(encoding="utf-8"))
+        mode = data.get("mode") if data.get("mode") in ("manual", "auto") else "manual"
+        interval = int(data.get("interval_seconds", 180))
+        return {"mode": mode, "interval_seconds": max(30, interval)}
+    except Exception:
+        return default_cfg
+
+
+def _write_sync_config(mode: str, interval_seconds: int = 180) -> dict:
+    import json
+    cfg = {
+        "mode": mode if mode in ("manual", "auto") else "manual",
+        "interval_seconds": max(30, int(interval_seconds)),
+    }
+    SYNC_CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    return cfg
+
+
 class DesktopAPI:
+    def open_external_url(self, url: str) -> bool:
+        if not url:
+            return False
+        webbrowser.open(url, new=2)
+        return True
+
     def __init__(self):
         self.window = None
+        self._auto_sync_stop = None
+        self._auto_sync_thread = None
 
     def save_csv_file(self, filename: str, content: str) -> str:
         safe_name = os.path.basename(filename or f"pharma_export_{int(time.time())}.csv")
@@ -149,44 +221,32 @@ class DesktopAPI:
         return str(html_path)
 
     def sync_now(self, cloud_base_url: str, device_id: str, pharmacy_id: int, last_sync_timestamp: str = "") -> dict:
-        from app.sync_client import sync_transactions_with_cloud
-        return sync_transactions_with_cloud(
-            cloud_base_url=cloud_base_url,
-            device_id=device_id,
-            pharmacy_id=int(pharmacy_id),
-            last_sync_timestamp=last_sync_timestamp,
-        )
-
-    def login_and_sync_cloud(self, cloud_base_url: str, username: str, password: str) -> dict:
-        import json
-        from urllib.request import Request, urlopen
-        from app.sync_client import save_cloud_login_bundle
-
-        req = Request(
-            f"{cloud_base_url.rstrip('/')}/api/auth/offline-login-sync/",
-            data=json.dumps({"username": username, "password": password}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urlopen(req, timeout=12) as resp:
-            bundle = json.loads(resp.read().decode("utf-8"))
-
-        user = save_cloud_login_bundle(bundle)
-        return {
-            "status": "ok",
-            "username": user.username,
-            "pharmacy_id": bundle.get("pharmacy_id"),
-            "transactions_synced": len(bundle.get("transactions", [])),
-        }
-
-    def link_account_to_cloud(self, cloud_base_url: str, username: str) -> dict:
+        from urllib.error import HTTPError
         from django.contrib.auth import get_user_model
-        from app.sync_client import link_offline_user_to_cloud
+        from app.models import SalesTransaction
+        from app.sync_client import sync_transactions_with_cloud
 
-        User = get_user_model()
-        user = User.objects.get(username=username)
-        return link_offline_user_to_cloud(cloud_base_url=cloud_base_url, user=user)
-
+        pid = int(pharmacy_id or 0)
+        if pid <= 0:
+            tx = SalesTransaction.objects.exclude(pharmacy_id__isnull=True).values_list("pharmacy_id", flat=True).first()
+            if tx:
+                pid = int(tx)
+            else:
+                User = get_user_model()
+                u = User.objects.exclude(pharmacy_id__isnull=True).values_list("pharmacy_id", flat=True).first() if hasattr(User, "pharmacy_id") else None
+                if u:
+                    pid = int(u)
+        if pid <= 0:
+            return {"status": "error", "error": "No pharmacy account found locally yet. Sign in or create a pharmacy account first."}
+        try:
+            return sync_transactions_with_cloud(
+                cloud_base_url=cloud_base_url,
+                device_id=device_id,
+                pharmacy_id=pid,
+                last_sync_timestamp=last_sync_timestamp,
+            )
+        except HTTPError as exc:
+            return {"status": "error", "error": f"Cloud sync server returned HTTP {exc.code} ({exc.reason})."}
 
 def start_server():
     call_command("migrate", interactive=False)
