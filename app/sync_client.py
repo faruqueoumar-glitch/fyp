@@ -1,19 +1,35 @@
 import json
 from decimal import Decimal
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from django.contrib.auth import get_user_model
 from django.db import transaction as db_transaction
-from django.utils.dateparse import parse_datetime
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
 
-from .models import SalesTransaction
+from .models import Medication, MedicationBatch, SalesTransaction
 from .tenancy import pharmacy_context
 
 User = get_user_model()
 
+MED_SKIP = {"id", "uuid", "pharmacy", "section", "supplier"}
+BATCH_SKIP = {"id", "uuid", "pharmacy", "medication", "supplier"}
+TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
 
-def _post_json(url: str, payload: dict, timeout: int = 12) -> dict:
+
+def _serialize_val(val):
+    if val is None:
+        return None
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        return str(val)
+    return str(val) if type(val).__name__ == "UUID" else val
+
+
+def _post_json(url: str, payload: dict, timeout: int = 15) -> dict:
     req = Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -45,7 +61,6 @@ def save_cloud_login_bundle(bundle: dict) -> User:
             username=user_info["username"],
             defaults=defaults,
         )
-        # Assign already-hashed password directly; never call set_password() on a hash
         if user_info.get("password_hash"):
             local_user.password = user_info["password_hash"]
             local_user.save(update_fields=["password"])
@@ -92,72 +107,124 @@ def sync_transactions_with_cloud(
     pharmacy_id: int,
     last_sync_timestamp: str = "",
 ) -> dict:
-    """Manual Sync button action: push unsynced local SalesTransaction rows, then pull cloud updates."""
+    """Bidirectional sync: push local Medication/Batch/Sales changes, then pull cloud updates."""
     base = cloud_base_url.rstrip("/")
     try:
         with pharmacy_context(pharmacy_id):
-            unsynced_qs = SalesTransaction.objects.filter(pharmacy_id=pharmacy_id, is_synced=False)
-            tx_rows = [
-                {
-                    "uuid": str(tx.uuid),
-                    "transaction_ref": tx.transaction_ref,
-                    "total_amount_naira": str(tx.total_amount_naira),
-                    "payment_method": tx.payment_method,
-                    "buyer_type": tx.buyer_type,
-                    "updated_at": tx.updated_at.isoformat() if tx.updated_at else None,
-                }
-                for tx in unsynced_qs
+            med_fields = ["uuid"] + [f.name for f in Medication._meta.fields if f.name not in MED_SKIP]
+            med_rows = [
+                {k: _serialize_val(v) for k, v in row.items()}
+                for row in Medication.objects.filter(pharmacy_id=pharmacy_id).values(*med_fields)
             ]
 
-        batch_size = 50
-        acked_uuids = []
-        for idx in range(0, len(tx_rows), batch_size):
-            batch = tx_rows[idx : idx + batch_size]
-            push_resp = _post_json(
-                f"{base}/api/sync/push/",
-                {
-                    "device_id": device_id,
-                    "pharmacy_id": pharmacy_id,
-                    "tables": {"salestransaction": batch},
+            batch_fields = ["uuid", "medication__uuid"] + [
+                f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP
+            ]
+            batch_rows = []
+            for row in MedicationBatch.objects.filter(pharmacy_id=pharmacy_id).select_related("medication").values(*batch_fields):
+                item = {k: _serialize_val(v) for k, v in row.items() if k != "medication__uuid"}
+                item["medication_uuid"] = str(row["medication__uuid"]) if row.get("medication__uuid") else None
+                batch_rows.append(item)
+
+            tx_fields = ["uuid"] + [f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP]
+            unsynced_qs = SalesTransaction.objects.filter(pharmacy_id=pharmacy_id, is_synced=False)
+            tx_rows = [
+                {k: _serialize_val(v) for k, v in row.items()}
+                for row in unsynced_qs.values(*tx_fields)
+            ]
+
+        push_resp = _post_json(
+            f"{base}/api/sync/push/",
+            {
+                "device_id": device_id,
+                "pharmacy_id": pharmacy_id,
+                "tables": {
+                    "medication": med_rows,
+                    "medicationbatch": batch_rows,
+                    "salestransaction": tx_rows,
                 },
-            )
-            batch_acked = push_resp.get("acked_uuids") or [row["uuid"] for row in batch]
-            acked_uuids.extend(batch_acked)
+            },
+        )
+        acked_tx_uuids = push_resp.get("acked_uuids") or [row["uuid"] for row in tx_rows]
 
         with pharmacy_context(pharmacy_id):
-            if acked_uuids:
+            if acked_tx_uuids:
                 SalesTransaction.objects.filter(
                     pharmacy_id=pharmacy_id,
-                    uuid__in=acked_uuids,
+                    uuid__in=acked_tx_uuids,
                 ).update(is_synced=True)
 
-        query = f"?last_sync_timestamp={last_sync_timestamp}" if last_sync_timestamp else ""
-        with urlopen(f"{base}/api/sync/pull/{query}", timeout=12) as resp:
+        params = {"pharmacy_id": pharmacy_id}
+        if last_sync_timestamp:
+            params["last_sync_timestamp"] = last_sync_timestamp
+        with urlopen(f"{base}/api/sync/pull/?{urlencode(params)}", timeout=15) as resp:
             pull_resp = json.loads(resp.read().decode("utf-8"))
 
-        pulled_txs = pull_resp.get("records", {}).get("salestransaction", [])
-        with pharmacy_context(pharmacy_id), db_transaction.atomic():
-            for row in pulled_txs:
-                row_uuid = row.get("uuid")
-                if not row_uuid:
-                    continue
-                parsed_updated = parse_datetime(row["updated_at"]) if row.get("updated_at") else None
-                defaults = {
-                    "pharmacy_id": pharmacy_id,
-                    "total_amount_naira": Decimal(str(row.get("total_amount_naira", "0.00"))),
-                    "payment_method": row.get("payment_method", "CASH"),
-                    "is_synced": True,
-                }
-                if parsed_updated:
-                    defaults["updated_at"] = parsed_updated
-                SalesTransaction.objects.update_or_create(uuid=row_uuid, defaults=defaults)
+        records = pull_resp.get("records", {})
+        pulled_meds = records.get("medication", [])
+        pulled_batches = records.get("medicationbatch", [])
+        pulled_txs = records.get("salestransaction", [])
 
+        allowed_med = {f.name for f in Medication._meta.fields if f.name not in MED_SKIP}
+        allowed_batch = {f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP}
+        allowed_tx = {f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP}
+
+        with pharmacy_context(pharmacy_id), db_transaction.atomic():
+            for row in pulled_meds:
+                uid = row.get("uuid")
+                if not uid:
+                    continue
+                defaults = {"pharmacy_id": pharmacy_id}
+                for k, v in row.items():
+                    if k not in allowed_med or v is None:
+                        continue
+                    defaults[k] = parse_datetime(v) if k == "updated_at" and isinstance(v, str) else v
+                Medication.objects.update_or_create(uuid=uid, defaults=defaults)
+
+            for row in pulled_batches:
+                uid = row.get("uuid")
+                if not uid:
+                    continue
+                med = Medication.objects.filter(uuid=row.get("medication_uuid"), pharmacy_id=pharmacy_id).first()
+                if not med:
+                    continue
+                defaults = {"pharmacy_id": pharmacy_id, "medication": med}
+                for k, v in row.items():
+                    if k not in allowed_batch or v is None:
+                        continue
+                    if k in ("manufacture_date", "expiry_date") and isinstance(v, str):
+                        defaults[k] = parse_date(v[:10]) or v
+                    elif k in ("received_date", "updated_at") and isinstance(v, str):
+                        defaults[k] = parse_datetime(v) or timezone.now()
+                    else:
+                        defaults[k] = v
+                MedicationBatch.objects.update_or_create(uuid=uid, defaults=defaults)
+
+            for row in pulled_txs:
+                uid = row.get("uuid")
+                if not uid:
+                    continue
+                defaults = {"pharmacy_id": pharmacy_id}
+                for k, v in row.items():
+                    if k not in allowed_tx or v is None:
+                        continue
+                    if k == "updated_at" and isinstance(v, str):
+                        defaults[k] = parse_datetime(v) or timezone.now()
+                    elif k == "total_amount_naira":
+                        defaults[k] = Decimal(str(v))
+                    else:
+                        defaults[k] = v
+                if "is_synced" in allowed_tx:
+                    defaults["is_synced"] = True
+                SalesTransaction.objects.update_or_create(uuid=uid, defaults=defaults)
+
+        pushed_total = len(med_rows) + len(batch_rows) + len(tx_rows)
+        pulled_total = len(pulled_meds) + len(pulled_batches) + len(pulled_txs)
         return {
             "status": "ok",
-            "pushed": len(tx_rows),
-            "pulled": len(pulled_txs),
+            "pushed": pushed_total,
+            "pulled": pulled_total,
             "server_timestamp": pull_resp.get("server_timestamp"),
         }
     except URLError as exc:
         return {"status": "offline", "error": str(exc)}
-

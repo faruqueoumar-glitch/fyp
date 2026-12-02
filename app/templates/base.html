@@ -90,7 +90,12 @@
     {% endif %}
 
     <script>
-    async function handleManualSync(buttonEl, { cloudUrl, deviceId, pharmacyId, lastSync = "" }) {
+    async function handleManualSync(buttonEl, opts) {
+      const cloudUrl = (opts && opts.cloudUrl) || "https://pharmaauditos.pythonanywhere.com";
+      const deviceId = (opts && opts.deviceId) || "desktop-local";
+      const pharmacyId = parseInt((opts && opts.pharmacyId) || "0", 10) || 0;
+      const lastSync = localStorage.getItem("pharma_last_sync_ts") || "";
+
       const pill = document.getElementById("syncPill");
       const pillText = document.getElementById("syncPillText");
       const icon = document.getElementById("syncIcon");
@@ -111,10 +116,23 @@
         }
       };
 
-      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.sync_now) {
-        setStatus("Desktop API Unavailable", "#fef3c7", "#92400e", "#f59e0b");
+      const isDesktopBridge = Boolean(window.pywebview && window.pywebview.api && window.pywebview.api.sync_now);
+      if (!isDesktopBridge) {
+        setStatus("Checking Cloud...", "#e0f2fe", "#075985", "#38bdf8", true);
+        try {
+          const resp = await fetch(`/api/sync/status/?pharmacy_id=${pharmacyId}`, { credentials: "same-origin" });
+          const data = await resp.json();
+          if (resp.ok && data.status === "Synced") {
+            setStatus("Cloud Online — Synced", "#d1fae5", "#065f46", "#10b981", false);
+          } else {
+            setStatus(data.status || "Cloud Online", "#d1fae5", "#065f46", "#10b981", false);
+          }
+        } catch (err) {
+          setStatus("Cloud Status Unavailable", "#fef3c7", "#92400e", "#f59e0b", false);
+        }
         return;
       }
+
       if (!pharmacyId) {
         setStatus("No Active Pharmacy", "#fef3c7", "#92400e", "#f59e0b");
         return;
@@ -122,32 +140,23 @@
 
       const origBtnText = buttonEl.textContent.trim();
       buttonEl.disabled = true;
-      buttonEl.textContent = "Cloud Login...";
-      setStatus("Sign in to Cloud DB first", "#fef3c7", "#92400e", "#f59e0b", false);
-
-      const loginUrl = `${cloudUrl.replace(/\/+$/, "")}/login/?next=${encodeURIComponent("/dashboard/")}`;
-      const confirmed = window.confirm(
-        "To protect your pharmacy records and confirm your cloud save, sign in to your PharmaAudit Cloud account first. Open cloud login now?"
-      );
-      if (!confirmed) {
-        setStatus("Cloud Sign-In Cancelled", "#fef3c7", "#92400e", "#f59e0b", false);
-        buttonEl.disabled = false;
-        buttonEl.textContent = origBtnText;
-        return;
-      }
-      window.open(loginUrl, "_blank", "noopener,noreferrer");
-
       buttonEl.textContent = "Syncing...";
-      setStatus("Pushing to Cloud DB...", "#e0f2fe", "#075985", "#38bdf8", true);
+      setStatus("Syncing with Cloud DB...", "#e0f2fe", "#075985", "#38bdf8", true);
 
       try {
         const res = await window.pywebview.api.sync_now(cloudUrl, deviceId, pharmacyId, lastSync);
         if (res && res.status === "ok") {
-          setStatus(`Saved to Cloud DB (${res.pushed}↑ / ${res.pulled}↓)`, "#d1fae5", "#065f46", "#10b981", false);
+          if (res.server_timestamp) {
+            localStorage.setItem("pharma_last_sync_ts", res.server_timestamp);
+          }
+          setStatus(`Synced (${res.pushed}↑ / ${res.pulled}↓)`, "#d1fae5", "#065f46", "#10b981", false);
+          if ((res.pulled || 0) > 0) {
+            setTimeout(() => window.location.reload(), 900);
+          }
         } else if (res && res.status === "offline") {
           setStatus("Offline — Saved Locally & Queued", "#fef3c7", "#92400e", "#f59e0b", false);
         } else {
-          setStatus((res && res.error) || "Cloud Login / Sync Required", "#ffe4e6", "#9f1239", "#f43f5e", false);
+          setStatus((res && res.error) || "Sync Required", "#ffe4e6", "#9f1239", "#f43f5e", false);
         }
       } catch (err) {
         setStatus("Sync Error", "#ffe4e6", "#9f1239", "#f43f5e", false);

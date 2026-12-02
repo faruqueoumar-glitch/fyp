@@ -1,13 +1,18 @@
-from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_exempt
-from django.http import JsonResponse
-from django.views import View
 import json
-from django.db.models import Q, Sum, F, ExpressionWrapper, DecimalField
+from datetime import datetime
+from decimal import Decimal
 from django.core.exceptions import PermissionDenied
+from django.db import transaction as db_transaction
+from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
+from django.utils.decorators import method_decorator
+from django.views import View
+from django.views.decorators.csrf import csrf_exempt
+
 from .models import (
-    CustomUser, Medication, MedicationBatch, SalesTransaction,
-    SalesTransactionItem, StockAuditLedger, Pharmacy
+    CustomUser, Medication, MedicationBatch, Pharmacy,
+    SalesTransaction, SalesTransactionItem, StockAuditLedger,
 )
 from .tenancy import pharmacy_context
 
@@ -15,247 +20,266 @@ from .tenancy import pharmacy_context
 def json_body_decode(body):
     try:
         if isinstance(body, bytes):
-            return json.loads(body.decode('utf-8'))
+            return json.loads(body.decode("utf-8"))
         return json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
 
 
-@method_decorator(csrf_exempt, name='dispatch')
+def _resolve_pharmacy_id(request, payload=None):
+    pid = None
+    with pharmacy_context():
+        pid = pharmacy_context.get_current_pharmacy_id()
+    if not pid and payload:
+        pid = payload.get("pharmacy_id")
+    if not pid:
+        pid = request.GET.get("pharmacy_id") or request.headers.get("X-Pharmacy-ID")
+    try:
+        pid = int(pid) if pid else None
+    except (TypeError, ValueError):
+        pid = None
+    return pid if pid and pid > 0 else None
+
+
+def _parse_ts(ts_str):
+    if not ts_str:
+        return None
+    dt = parse_datetime(str(ts_str).strip())
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.utc)
+    return dt
+
+
+def _serialize_val(val):
+    if val is None:
+        return None
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        return str(val)
+    return str(val) if type(val).__name__ == "UUID" else val
+
+
+MED_SKIP = {"id", "uuid", "pharmacy", "section", "supplier"}
+BATCH_SKIP = {"id", "uuid", "pharmacy", "medication", "supplier"}
+TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
+
+
+@method_decorator(csrf_exempt, name="dispatch")
 class SyncPushView(View):
     """POST /api/sync/push/"""
 
     def post(self, request, *args, **kwargs):
-        try:
-            payload = json_body_decode(request.body)
-        except Exception:
+        payload = json_body_decode(request.body)
+        if not isinstance(payload, dict):
             return JsonResponse({"error": "Invalid JSON"}, status=400)
 
         device_id = payload.get("device_id", "")
         tables = payload.get("tables", {})
-        last_sync_ts = payload.get("last_sync_timestamp", "")
-
         if not device_id:
             return JsonResponse({"error": "device_id required"}, status=400)
 
-        pharmacy_id = None
-        with pharmacy_context():
-            pharmacy_id = pharmacy_context.get_current_pharmacy_id()
-        if not pharmacy_id:
-            pharmacy_id = payload.get("pharmacy_id") or request.headers.get("X-Pharmacy-ID")
-
+        pharmacy_id = _resolve_pharmacy_id(request, payload)
         if not pharmacy_id:
             return JsonResponse({"error": "No pharmacy context"}, status=400)
 
         audit_entries = []
+        acked = {"medication": [], "medicationbatch": [], "salestransaction": []}
 
-        for table_name, records in tables.items():
-            if table_name == "medication":
-                for rec in records:
-                    self._sync_medication(rec, pharmacy_id, device_id, audit_entries)
-            elif table_name == "medicationbatch":
-                for rec in records:
-                    self._sync_medication_batch(rec, pharmacy_id, device_id, audit_entries)
-            elif table_name == "salestransaction":
-                for rec in records:
-                    self._sync_sales_transaction(rec, pharmacy_id, device_id, audit_entries)
-            elif table_name == "salesttransactionitem":
-                for rec in records:
-                    self._sync_sales_transaction_item(rec, pharmacy_id, device_id, audit_entries)
-            elif table_name == "stockauditedger":
-                for rec in records:
-                    self._process_audit_record(rec, pharmacy_id, device_id, audit_entries)
+        with pharmacy_context(pharmacy_id), db_transaction.atomic():
+            for rec in tables.get("medication", []):
+                uid = self._sync_medication(rec, pharmacy_id, device_id, audit_entries)
+                if uid:
+                    acked["medication"].append(uid)
+
+            for rec in tables.get("medicationbatch", []):
+                uid = self._sync_medication_batch(rec, pharmacy_id, device_id, audit_entries)
+                if uid:
+                    acked["medicationbatch"].append(uid)
+
+            for rec in tables.get("salestransaction", []):
+                uid = self._sync_sales_transaction(rec, pharmacy_id, device_id, audit_entries)
+                if uid:
+                    acked["salestransaction"].append(uid)
+
+            for rec in tables.get("salestransactionitem", []) + tables.get("salesttransactionitem", []):
+                self._sync_sales_transaction_item(rec, pharmacy_id, device_id, audit_entries)
+
+            for rec in tables.get("stockauditedger", []):
+                audit_entries.append({
+                    "action_type": "SYNC_AUDIT_LEDGER",
+                    "affected_entity": "StockAuditLedger",
+                    "entity_pk": rec.get("transaction_id", "unknown"),
+                    "user_identity": device_id,
+                    "reason": f"Audit record received from device {device_id}",
+                })
 
         return JsonResponse({
             "status": "ok",
             "audit_entries_created": len(audit_entries),
+            "acked": acked,
+            "acked_uuids": acked["salestransaction"],
             "device_id": device_id,
             "pharmacy_id": pharmacy_id,
-            "server_timestamp": datetime.utcnow().isoformat() + "Z",
+            "server_timestamp": timezone.now().isoformat(),
         })
 
     def _sync_medication(self, rec, pharmacy_id, device_id, audit_entries):
-        from .models import Medication
-        uuid = rec.get("uuid")
-        if not uuid:
-            return
-        defaults = {
-            "name": rec.get("name"), "sku": rec.get("sku"),
-            "section_id": rec.get("section_id"), "supplier_id": rec.get("supplier_id"),
-            "unit": rec.get("unit", "Tablets"), "drug_schedule": rec.get("drug_schedule", "OTC"),
-            "unit_cost": rec.get("unit_cost", 100.00), "selling_price_per_unit": rec.get("selling_price_per_unit", 200.00),
-            "annual_demand": rec.get("annual_demand", 3600), "ordering_cost": rec.get("ordering_cost", 500.00),
-            "holding_cost": rec.get("holding_cost", 20.00), "daily_consumption": rec.get("daily_consumption", 10),
-            "lead_time_days": rec.get("lead_time_days", 7), "safety_stock": rec.get("safety_stock", 50),
-            "max_level": rec.get("max_level", 500), "updated_at": rec.get("updated_at", datetime.now()),
-            "last_sync_device": device_id,
-        }
-        audit_entries.append({
-            "action_type": "SYNC_MEDICATION", "affected_entity": "Medication", "entity_pk": uuid,
-            "user_identity": device_id,
-            "reason": f"Medication synced from device {device_id}",
-        })
-        Medication.objects.update_or_create(uuid=uuid, defaults=defaults)
+        uid = rec.get("uuid")
+        if not uid:
+            return None
+        allowed = {f.name for f in Medication._meta.fields if f.name not in MED_SKIP}
+        defaults = {"pharmacy_id": pharmacy_id}
+        for k, v in rec.items():
+            if k in allowed and v is not None:
+                defaults[k] = _parse_ts(v) if k == "updated_at" else v
+        if "last_sync_device" in allowed:
+            defaults["last_sync_device"] = device_id
+        Medication.objects.update_or_create(uuid=uid, defaults=defaults)
+        audit_entries.append({"action_type": "SYNC_MEDICATION", "entity_pk": uid})
+        return str(uid)
 
     def _sync_medication_batch(self, rec, pharmacy_id, device_id, audit_entries):
-        from .models import MedicationBatch
-        uuid = rec.get("uuid")
-        if not uuid:
-            return
-        defaults = {
-            "medication_id": rec.get("medication_id"), "supplier_id": rec.get("supplier_id"),
-            "batch_number": rec.get("batch_number"), "initial_quantity": rec.get("initial_quantity"),
-            "quantity": rec.get("quantity"), "manufacture_date": rec.get("manufacture_date"),
-            "expiry_date": rec.get("expiry_date"), "received_date": rec.get("received_date", datetime.now()),
-            "quantity_adjustment": rec.get("quantity_adjustment", 0), "updated_at": rec.get("updated_at", datetime.now()),
-            "last_sync_device": device_id,
-        }
-        audit_entries.append({
-            "action_type": "SYNC_BATCH", "affected_entity": "MedicationBatch", "entity_pk": uuid,
-            "user_identity": device_id,
-            "reason": f"Batch synced from device {device_id}",
-        })
-        MedicationBatch.objects.update_or_create(uuid=uuid, defaults=defaults)
+        uid = rec.get("uuid")
+        if not uid:
+            return None
+        med = None
+        if rec.get("medication_uuid"):
+            med = Medication.objects.filter(uuid=rec["medication_uuid"], pharmacy_id=pharmacy_id).first()
+        if not med and rec.get("medication_id"):
+            med = Medication.objects.filter(pk=rec["medication_id"], pharmacy_id=pharmacy_id).first()
+        if not med:
+            return None
+
+        allowed = {f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP}
+        defaults = {"pharmacy_id": pharmacy_id, "medication": med}
+        for k, v in rec.items():
+            if k not in allowed or v is None:
+                continue
+            if k in ("manufacture_date", "expiry_date") and isinstance(v, str):
+                defaults[k] = parse_date(v[:10]) or v
+            elif k in ("received_date", "updated_at") and isinstance(v, str):
+                defaults[k] = _parse_ts(v) or timezone.now()
+            else:
+                defaults[k] = v
+        if "last_sync_device" in allowed:
+            defaults["last_sync_device"] = device_id
+        MedicationBatch.objects.update_or_create(uuid=uid, defaults=defaults)
+        audit_entries.append({"action_type": "SYNC_BATCH", "entity_pk": uid})
+        return str(uid)
 
     def _sync_sales_transaction(self, rec, pharmacy_id, device_id, audit_entries):
-        from .models import SalesTransaction
-        uuid = rec.get("uuid")
-        if not uuid:
-            return
-        defaults = {
-            "pharmacy_id": pharmacy_id, "transaction_ref": rec.get("transaction_ref", f"SYNC-{uuid[:6].upper()}"),
-            "pharmacist_id": rec.get("pharmacist_id"), "total_amount_naira": rec.get("total_amount_naira", 0.00),
-            "payment_method": rec.get("payment_method", "CASH"), "patient_info": rec.get("patient_info", ""),
-            "patient_id_or_phone": rec.get("patient_id_or_phone", ""), "prescriber_name": rec.get("prescriber_name", ""),
-            "prescriber_reg_no": rec.get("prescriber_reg_no", ""), "health_facility": rec.get("health_facility", ""),
-            "notes": rec.get("notes", ""), "updated_at": rec.get("updated_at", datetime.now()),
-            "last_sync_device": device_id,
-        }
-        existing, created = SalesTransaction.objects.get_or_create(uuid=uuid, defaults=defaults)
-        if not created:
-            existing.total_amount_naira = rec.get("total_amount_naira", existing.total_amount_naira)
-            existing.payment_method = rec.get("payment_method", existing.payment_method)
-            existing.patient_info = rec.get("patient_info", existing.patient_info)
-            existing.last_sync_device = device_id
-            existing.updated_at = rec.get("updated_at", datetime.now())
-            existing.save()
-        audit_entries.append({
-            "action_type": "SYNC_SALES_TRANSACTION", "affected_entity": "SalesTransaction", "entity_pk": uuid,
-            "user_identity": device_id,
-            "reason": f"Sale {'created' if created else 'reconciled'} from device {device_id}",
-        })
+        uid = rec.get("uuid")
+        if not uid:
+            return None
+        allowed = {f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP}
+        defaults = {"pharmacy_id": pharmacy_id}
+        for k, v in rec.items():
+            if k not in allowed or v is None:
+                continue
+            if k == "updated_at" and isinstance(v, str):
+                defaults[k] = _parse_ts(v) or timezone.now()
+            elif k == "total_amount_naira":
+                defaults[k] = Decimal(str(v))
+            else:
+                defaults[k] = v
+        if "is_synced" in allowed:
+            defaults["is_synced"] = True
+        if "last_sync_device" in allowed:
+            defaults["last_sync_device"] = device_id
+        defaults.setdefault("transaction_ref", f"SYNC-{str(uid)[:6].upper()}")
+        SalesTransaction.objects.update_or_create(uuid=uid, defaults=defaults)
+        audit_entries.append({"action_type": "SYNC_SALES_TRANSACTION", "entity_pk": uid})
+        return str(uid)
 
     def _sync_sales_transaction_item(self, rec, pharmacy_id, device_id, audit_entries):
-        from .models import SalesTransactionItem
-        uuid = rec.get("uuid")
-        if not uuid:
+        uid = rec.get("uuid")
+        if not uid:
             return
         defaults = {
-            "medication_id": rec.get("medication_id"), "quantity_sold": rec.get("quantity_sold"),
-            "unit_price_naira": rec.get("unit_price_naira"), "subtotal_naira": rec.get("subtotal_naira", 0),
-            "updated_at": rec.get("updated_at", datetime.now()), "last_sync_device": device_id,
+            "medication_id": rec.get("medication_id"),
+            "quantity_sold": rec.get("quantity_sold"),
+            "unit_price_naira": rec.get("unit_price_naira"),
+            "subtotal_naira": rec.get("subtotal_naira", 0),
         }
-        key_fields = {"medication_id": rec.get("medication_id")}
-        item, created = SalesTransactionItem.objects.get_or_create(**key_fields, defaults=defaults)
-        if not created:
-            for k, v in defaults.items():
-                setattr(item, k, v)
-            item.save()
-        audit_entries.append({
-            "action_type": "SYNC_SALES_ITEM", "affected_entity": "SalesTransactionItem", "entity_pk": f"{uuid or 'item'}",
-            "user_identity": device_id,
-            "reason": f"Sale item {'created' if created else 'updated'} from device {device_id}",
-        })
-
-    def _process_audit_record(self, rec, pharmacy_id, device_id, audit_entries):
-        audit_entries.append({
-            "action_type": "SYNC_AUDIT_LEDGER", "affected_entity": "StockAuditLedger",
-            "entity_pk": rec.get("transaction_id", "unknown"), "user_identity": device_id,
-            "reason": f"Audit record received from device {device_id}",
-        })
+        SalesTransactionItem.objects.update_or_create(uuid=uid, defaults=defaults)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
+@method_decorator(csrf_exempt, name="dispatch")
 class SyncPullView(View):
-    """GET /api/sync/pull/"""
+    """GET /api/sync/pull/?pharmacy_id=<id>&last_sync_timestamp=<iso>"""
 
     def get(self, request, *args, **kwargs):
-        last_sync_str = request.GET.get("last_sync_timestamp", "")
-        try:
-            last_sync_ts = datetime.fromisoformat(last_sync_str) if last_sync_str else datetime.min
-        except (ValueError, TypeError):
-            last_sync_ts = datetime.min
-
-        pharmacy_id = None
-        with pharmacy_context():
-            pharmacy_id = pharmacy_context.get_current_pharmacy_id()
-
+        pharmacy_id = _resolve_pharmacy_id(request)
         if not pharmacy_id:
             return JsonResponse({"records": {}, "pharmacy_id": None})
 
-        since = last_sync_ts if last_sync_ts else datetime.min
+        since = _parse_ts(request.GET.get("last_sync_timestamp", ""))
+        records = {
+            "medication": [],
+            "medicationbatch": [],
+            "salestransaction": [],
+            "stockauditedger": [],
+        }
 
-        records = {"medication": [], "medicationbatch": [], "salestransaction": [],
-                     "salesttransactionitem": [], "stockauditedger": []}
+        with pharmacy_context(pharmacy_id):
+            med_fields = ["uuid"] + [f.name for f in Medication._meta.fields if f.name not in MED_SKIP]
+            med_qs = Medication.objects.filter(pharmacy_id=pharmacy_id)
+            if since:
+                med_qs = med_qs.filter(updated_at__gt=since)
+            for row in med_qs.values(*med_fields):
+                records["medication"].append({k: _serialize_val(v) for k, v in row.items()})
 
-        from .models import Medication, MedicationBatch, SalesTransaction
-        medications = Medication.objects.filter(updated_at__gt=since, pharmacy_id=pharmacy_id)
-        for m in medications.values("uuid", "name", "sku", "unit", "drug_schedule", "unit_cost",
-                                        "selling_price_per_unit", "updated_at"):
-            records["medication"].append(dict(m))
+            batch_fields = ["uuid", "medication__uuid"] + [
+                f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP
+            ]
+            batch_qs = MedicationBatch.objects.filter(pharmacy_id=pharmacy_id).select_related("medication")
+            if since:
+                batch_qs = batch_qs.filter(updated_at__gt=since)
+            for row in batch_qs.values(*batch_fields):
+                item = {k: _serialize_val(v) for k, v in row.items() if k != "medication__uuid"}
+                item["medication_uuid"] = str(row["medication__uuid"]) if row.get("medication__uuid") else None
+                records["medicationbatch"].append(item)
 
-        batches = MedicationBatch.objects.filter(updated_at__gt=since, pharmacy_id=pharmacy_id)
-        for b in batches.values("uuid", "batch_number", "expiry_date", "quantity", "manufacture_date", "updated_at"):
-            records["medicationbatch"].append(dict(b))
+            tx_fields = ["uuid"] + [f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP]
+            tx_qs = SalesTransaction.objects.filter(pharmacy_id=pharmacy_id)
+            if since:
+                tx_qs = tx_qs.filter(updated_at__gt=since)
+            for row in tx_qs.values(*tx_fields):
+                records["salestransaction"].append({k: _serialize_val(v) for k, v in row.items()})
 
-        transactions = SalesTransaction.objects.filter(updated_at__gt=since, pharmacy_id=pharmacy_id)
-        for t in transactions.values("uuid", "transaction_ref", "total_amount_naira", "payment_method", "updated_at"):
-            records["salestransaction"].append(dict(t))
+            audit_qs = StockAuditLedger.objects.filter(pharmacy_id=pharmacy_id)
+            if since:
+                audit_qs = audit_qs.filter(timestamp__gt=since)
+            for a in audit_qs.values("transaction_id", "action_type", "affected_entity", "entity_pk", "timestamp", "user_identity")[:200]:
+                records["stockauditedger"].append({k: _serialize_val(v) for k, v in a.items()})
 
-        from .models import StockAuditLedger
-        audit_entries = StockAuditLedger.objects.filter(timestamp__gt=since, pharmacy_id=pharmacy_id)
-        for a in audit_entries.values("transaction_id", "action_type", "affected_entity", "entity_pk", "timestamp", "user_identity"):
-            records["stockauditedger"].append(dict(a))
-
-        return JsonResponse({"records": records, "pharmacy_id": pharmacy_id,
-                             "server_timestamp": datetime.utcnow().isoformat() + "Z"})
+        return JsonResponse({
+            "records": records,
+            "pharmacy_id": pharmacy_id,
+            "server_timestamp": timezone.now().isoformat(),
+        })
 
 
-@method_decorator(csrf_exempt, name='dispatch')
+@method_decorator(csrf_exempt, name="dispatch")
 class SyncStatusView(View):
     """GET /api/sync/status/"""
 
     def get(self, request, *args, **kwargs):
-        from .models import StockAuditLedger
-        pharmacy_id = None
-        with pharmacy_context():
-            pharmacy_id = pharmacy_context.get_current_pharmacy_id()
-
+        pharmacy_id = _resolve_pharmacy_id(request)
         if not pharmacy_id:
             return JsonResponse({"status": "Local Offline", "last_sync_timestamp": None})
 
-        last_entry = StockAuditLedger.objects.filter(pharmacy_id=pharmacy_id).order_by('-timestamp').first()
-        if last_entry:
-            last_ts = last_entry.timestamp
-            last_action = last_entry.action_type
-        else:
-            last_ts = None
-            last_action = None
-
-        pending = StockAuditLedger.objects.filter(pharmacy_id=pharmacy_id).count() > 0
-
-        if last_ts:
-            status = "Synced"
-        elif pending:
-            status = "Local Offline"
-        else:
-            status = "Synced"
-
+        last_entry = StockAuditLedger.objects.filter(pharmacy_id=pharmacy_id).order_by("-timestamp").first()
+        last_ts = last_entry.timestamp if last_entry else None
         return JsonResponse({
-            "status": status, "last_sync_timestamp": last_ts.isoformat() + "Z" if last_ts else None,
-            "last_action": last_action, "pharmacy_id": pharmacy_id,
+            "status": "Synced",
+            "last_sync_timestamp": last_ts.isoformat() if last_ts else None,
+            "last_action": last_entry.action_type if last_entry else None,
+            "pharmacy_id": pharmacy_id,
         })
-
 
 import json
 from django.contrib.auth import authenticate, get_user_model

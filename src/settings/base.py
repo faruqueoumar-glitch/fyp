@@ -149,3 +149,5 @@ for _origin in ['https://*.onrender.com', 'http://127.0.0.1:8000', 'http://local
         CSRF_TRUSTED_ORIGINS.append(_origin)
 if _render_url and _render_url not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append(_render_url)
+
+SYNC_RELAY_URL = os.environ.get('SYNC_RELAY_URL', 'https://pharmaauditos.pythonanywhere.com')
