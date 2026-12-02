@@ -1456,25 +1456,50 @@ def fefo_dispense_view(request):
     return render(request, 'inventory/fefo_dispense.html', context)
 
 
-def _resolve_tier_pricing(medication, pack_tier, buyer_type='END_USER'):
+def _resolve_tier_pricing(medication, pack_tier, buyer_type='RETAIL'):
+    """Resolve pricing based on buyer tier (RETAIL vs WHOLESALE).
+    
+    When buyer_type == 'WHOLESALE': resolve wholesale price for the selected pack tier,
+    falling back to retail price if wholesale price is 0.
+    When buyer_type == 'RETAIL': use standard retail prices.
+    """
     tier = (pack_tier or 'UNIT').upper()
     if tier not in ('UNIT', 'SACHET', 'CARTON'):
         tier = 'UNIT'
+    
+    is_wholesale = buyer_type == 'WHOLESALE'
+    
     if tier == 'SACHET':
         multiplier = max(1, int(getattr(medication, 'units_per_sachet', 1) or 1))
-        tier_price = float(getattr(medication, 'sachet_selling_price', 0) or 0)
-        if tier_price <= 0:
-            tier_price = float(medication.selling_price_per_unit) * multiplier
+        if is_wholesale:
+            tier_price = float(getattr(medication, 'wholesale_sachet_price_naira', 0) or 0)
+            if tier_price <= 0:
+                tier_price = float(medication.sachet_selling_price)
+        else:
+            tier_price = float(getattr(medication, 'sachet_selling_price', 0) or 0)
+            if tier_price <= 0:
+                tier_price = float(medication.selling_price_per_unit) * multiplier
         tier_label = f"Sachet ({multiplier} {medication.unit})"
     elif tier == 'CARTON':
         multiplier = max(1, int(getattr(medication, 'units_per_carton', 1) or 1))
-        tier_price = float(getattr(medication, 'carton_selling_price', 0) or 0)
-        if tier_price <= 0:
-            tier_price = float(medication.selling_price_per_unit) * multiplier
+        if is_wholesale:
+            tier_price = float(getattr(medication, 'wholesale_carton_price_naira', 0) or 0)
+            if tier_price <= 0:
+                tier_price = float(medication.carton_selling_price)
+        else:
+            tier_price = float(getattr(medication, 'carton_selling_price', 0) or 0)
+            if tier_price <= 0:
+                tier_price = float(medication.selling_price_per_unit) * multiplier
         tier_label = f"Carton ({multiplier} {medication.unit})"
     else:
         multiplier = 1
-        tier_price = float(medication.selling_price_per_unit)
+        if is_wholesale:
+            tier_price = float(getattr(medication, 'wholesale_unit_price_naira', 0) or 0)
+            if tier_price <= 0:
+                tier_price = float(medication.selling_price_per_unit)
+        else:
+            multiplier = 1
+            tier_price = float(medication.selling_price_per_unit)
         tier_label = f"Unit ({medication.unit})"
     effective_unit_price = round(tier_price / multiplier, 4)
     return tier, tier_label, multiplier, tier_price, effective_unit_price
@@ -1491,7 +1516,13 @@ def cart_add_item(request):
         medication_id = data.get('medication_id')
         pack_quantity = int(data.get('quantity', 1))
         pack_tier = (data.get('pack_tier') or 'UNIT').upper()
-        buyer_type = (data.get('buyer_type') or 'END_USER').upper()
+        buyer_type = (data.get('buyer_type') or 'RETAIL').upper()
+
+        # Normalize buyer_type: map RETAIL/END_USER -> RETAIL, WHOLESALE/RESELLER -> WHOLESALE
+        if buyer_type in ('END_USER', 'RETAIL'):
+            buyer_type = 'RETAIL'
+        elif buyer_type in ('WHOLESALE', 'RESELLER'):
+            buyer_type = 'WHOLESALE'
 
         if pack_quantity <= 0:
             return JsonResponse({'error': 'Quantity must be greater than zero'}, status=400)
@@ -1582,6 +1613,13 @@ def cart_update_item(request):
         cart = request.session['cart']
         if cart_key not in cart:
             return JsonResponse({'error': 'Item not in cart'}, status=404)
+
+        # Preserve or update buyer_type when updating quantity
+        existing_buyer_type = cart[cart_key].get('buyer_type', 'RETAIL')
+        if existing_buyer_type in ('END_USER', 'RETAIL'):
+            existing_buyer_type = 'RETAIL'
+        elif existing_buyer_type in ('WHOLESALE', 'RESELLER'):
+            existing_buyer_type = 'WHOLESALE'
 
         if pack_quantity <= 0:
             del cart[cart_key]

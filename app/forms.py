@@ -162,7 +162,7 @@ class MedicationForm(forms.ModelForm):
     class Meta:
         model = Medication
         fields = [
-            'name', 'sku', 'section', 'supplier', 'unit', 'unit_cost', 'selling_price_per_unit', 'units_per_sachet', 'sachet_selling_price', 'units_per_carton', 'carton_selling_price',
+            'name', 'sku', 'section', 'supplier', 'unit', 'unit_cost', 'selling_price_per_unit', 'wholesale_unit_price_naira', 'wholesale_sachet_price_naira', 'wholesale_carton_price_naira', 'units_per_sachet', 'sachet_selling_price', 'units_per_carton', 'carton_selling_price',
             'annual_demand', 'ordering_cost', 'holding_cost',
             'daily_consumption', 'lead_time_days', 'safety_stock', 'max_level'
         ]
@@ -172,6 +172,9 @@ class MedicationForm(forms.ModelForm):
             'section': forms.Select(attrs={'class': SELECT_CLASS}),
             'supplier': forms.Select(attrs={'class': SELECT_CLASS}),
             'unit_cost': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '100.00', 'min': '10'}),
+            'wholesale_unit_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_sachet_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_carton_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'units_per_sachet': forms.NumberInput(attrs={'class': INPUT_CLASS, 'min': '1', 'placeholder': '10'}),
             'sachet_selling_price': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '1800.00'}),
             'units_per_carton': forms.NumberInput(attrs={'class': INPUT_CLASS, 'min': '1', 'placeholder': '100'}),
@@ -186,14 +189,17 @@ class MedicationForm(forms.ModelForm):
             'max_level': forms.NumberInput(attrs={'class': INPUT_CLASS, 'placeholder': '500'}),
         }
         help_texts = {
-            'selling_price_per_unit': 'Price in Nigerian Naira (₦). Standard prices: ₦50, ₦100, ₦200, ₦500, etc.'
+            'selling_price_per_unit': 'Price in Nigerian Naira (₦). Standard prices: ₦50, ₦100, ₦200, ₦500, etc.',
+            'wholesale_unit_price_naira': 'Wholesale unit price (₦). Default 0 means fallback to retail price. +10% auto-suggestion when cost price is typed.',
+            'wholesale_sachet_price_naira': 'Wholesale sachet price (₦). Default 0 means fallback to retail price.',
+            'wholesale_carton_price_naira': 'Wholesale carton price (₦). Default 0 means fallback to retail price.'
         }
 
 
 class GoodsReceiptForm(forms.ModelForm):
     class Meta:
         model = MedicationBatch
-        fields = ['medication', 'supplier', 'batch_number', 'initial_quantity', 'manufacture_date', 'expiry_date']
+        fields = ['medication', 'supplier', 'batch_number', 'initial_quantity', 'manufacture_date', 'expiry_date', 'wholesale_unit_price_naira', 'wholesale_sachet_price_naira', 'wholesale_carton_price_naira']
         widgets = {
             'medication': forms.Select(attrs={'class': SELECT_CLASS}),
             'supplier': forms.Select(attrs={'class': SELECT_CLASS}),
@@ -201,6 +207,9 @@ class GoodsReceiptForm(forms.ModelForm):
             'initial_quantity': forms.NumberInput(attrs={'class': INPUT_CLASS, 'placeholder': 'e.g. 500'}),
             'manufacture_date': forms.DateInput(attrs={'class': INPUT_CLASS, 'type': 'date'}),
             'expiry_date': forms.DateInput(attrs={'class': INPUT_CLASS, 'type': 'date'}),
+            'wholesale_unit_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_sachet_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_carton_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
         }
 
     def clean(self):
@@ -224,6 +233,11 @@ class FEFODispenseForm(forms.Form):
     reason = forms.CharField(
         required=False,
         widget=forms.TextInput(attrs={'class': INPUT_CLASS, 'placeholder': 'Prescription ID / Dispense rationale'})
+    )
+    buyer_type = forms.ChoiceField(
+        choices=[('RETAIL', 'Retail / End User'), ('WHOLESALE', 'Wholesale / Reseller')],
+        initial='RETAIL',
+        widget=forms.Select(attrs={'class': SELECT_CLASS})
     )
 
     def __init__(self, *args, **kwargs):

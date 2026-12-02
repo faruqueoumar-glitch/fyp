@@ -509,6 +509,20 @@ class Medication(PharmacyOwnedModel):
     units_per_carton = models.PositiveIntegerField(default=100, help_text="Number of base units in 1 carton / wholesale box")
     carton_selling_price = models.DecimalField(max_digits=10, decimal_places=2, default=16000.00, help_text="Discounted wholesale selling price per carton (₦)")
 
+    # FR7: Wholesale Pricing Fields - alongside existing retail fields
+    wholesale_unit_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale unit price per single unit (₦). Default 0 means fallback to retail price."
+    )
+    wholesale_sachet_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale price per sachet / pack (₦). Default 0 means fallback to retail price."
+    )
+    wholesale_carton_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale price per carton / box (₦). Default 0 means fallback to retail price."
+    )
+
     # FR3: Economic Order Quantity (EOQ) Parameters
     annual_demand = models.PositiveIntegerField(default=3600, help_text="Configured annual demand units")
     ordering_cost = models.DecimalField(max_digits=10, decimal_places=2, default=500.00, help_text="Ordering cost S per PO in Nigerian Naira")
@@ -605,6 +619,20 @@ class MedicationBatch(PharmacyOwnedModel):
     expiry_date = models.DateField()
     received_date = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # FR7: Wholesale Pricing at batch intake level
+    wholesale_unit_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale unit price at batch intake (₦). Default 0 falls back to Medication wholesale price."
+    )
+    wholesale_sachet_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale sachet price at batch intake (₦). Default 0 falls back to Medication wholesale price."
+    )
+    wholesale_carton_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Wholesale carton price at batch intake (₦). Default 0 falls back to Medication wholesale price."
+    )
 
     class Meta:
         ordering = ['expiry_date']
@@ -764,15 +792,15 @@ class SalesTransaction(PharmacyOwnedModel):
     PAYMENT_METHODS = (
         ('CASH', 'Cash (₦)'),
         ('POS_CARD', 'POS / Debit Card (₦)'),
-        ('TRANSFER', 'Bank Transfer (₦)'),
-        ('INSURANCE', 'Health Insurance / HMO'),
+        ('BANK_TRANSFER', 'Bank Transfer (₦)'),
+        ('USSD', 'USSD (₦)'),
     )
 
     transaction_ref = models.CharField(max_length=50, editable=False)
     pharmacist = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True)
     total_amount_naira = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     payment_method = models.CharField(max_length=20, choices=PAYMENT_METHODS, default='CASH')
-    buyer_type = models.CharField(max_length=20, choices=[('END_USER', 'End-User (Walk-In Retail)'), ('RESELLER', 'Reseller / Retailer (Wholesale Tier)')], default='END_USER')
+    buyer_type = models.CharField(max_length=20, choices=[('RETAIL', 'Retail / End User'), ('WHOLESALE', 'Wholesale / Reseller')], default='RETAIL')
     
     patient_info = models.CharField(max_length=255, blank=True, help_text="Patient name or prescription reference")
     patient_id_or_phone = models.CharField(max_length=100, blank=True, help_text="Patient phone number or government/hospital ID")
@@ -822,6 +850,10 @@ class SalesTransactionItem(PharmacyOwnedModel):
     pack_tier = models.CharField(max_length=15, choices=PACK_TIERS, default='UNIT')
     pack_quantity = models.PositiveIntegerField(default=1, help_text="Number of packs/units billed in selected tier")
     pack_price_naira = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Selling price per selected package tier (₦)")
+    retail_unit_price_naira = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00,
+        help_text="Retail unit price for savings calculation (₦). Kept for wholesale vs retail delta."
+    )
     quantity_sold = models.PositiveIntegerField(help_text="Total base units deducted from inventory")
     unit_price_naira = models.DecimalField(max_digits=10, decimal_places=2)
     subtotal_naira = models.DecimalField(max_digits=12, decimal_places=2)
