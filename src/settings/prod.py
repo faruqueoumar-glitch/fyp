@@ -14,6 +14,8 @@ ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '').split(',')
 # Ensure .onrender.com is allowed
 if not any('onrender.com' in h for h in ALLOWED_HOSTS):
     ALLOWED_HOSTS.append('.onrender.com')
+if not any('pythonanywhere.com' in h for h in ALLOWED_HOSTS):
+    ALLOWED_HOSTS.extend(['.pythonanywhere.com', 'pharmaauditos.pythonanywhere.com'])
 
 # Database
 # https://docs.djangoproject.com/en/3.2/ref/settings/#databases
@@ -25,7 +27,7 @@ if db_url:
         'default': dj_database_url.config(
             default=db_url,
             conn_max_age=600,
-            ssl_require=True,
+            ssl_require=not db_url.startswith('sqlite'),
         )
     }
 else:
@@ -155,3 +157,5 @@ elif not EMAIL_HOST:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 else:
     EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+
+CSRF_TRUSTED_ORIGINS = list(set(globals().get('CSRF_TRUSTED_ORIGINS', []) + ['https://pharmaauditos.pythonanywhere.com']))
