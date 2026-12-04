@@ -58,12 +58,21 @@
         </div>
 
         <div>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Carton Cost (₦)</label>
+          <input type="number" step="0.01" min="0" name="carton_cost" value="{{ form.carton_cost.value|default:'0.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
+        </div>
+
+        <div>
           <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Reorder Level (Safety Stock)</label>
           <input type="number" min="0" name="safety_stock" value="{{ form.safety_stock.value|default:'50' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
         </div>
 
+        <div style="grid-column: 1 / -1;" class="pt-2 border-t border-slate-100">
+          <h4 class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">Retail / End-user prices</h4>
+        </div>
+
         <div>
-          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Unit Selling Price (₦)</label>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Retail Unit Price (₦)</label>
           <input type="number" step="0.01" min="0" name="selling_price_per_unit" value="{{ form.selling_price_per_unit.value|default:'200.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none">
         </div>
 
@@ -78,8 +87,28 @@
         </div>
 
         <div>
-          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Carton Price (₦)</label>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Retail Carton Price (₦)</label>
           <input type="number" step="0.01" min="0" name="carton_selling_price" value="{{ form.carton_selling_price.value|default:'16000.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none">
+        </div>
+
+        <div style="grid-column: 1 / -1;" class="pt-2 border-t border-slate-100">
+          <h4 class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800">Wholesale prices</h4>
+          <p class="text-[10px] text-slate-500">Enter a discount to calculate both wholesale prices, or edit either wholesale price to update the shared discount.</p>
+        </div>
+
+        <div>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Wholesale Unit Price (₦)</label>
+          <input id="registrationWholesaleUnit" type="number" step="0.01" min="0" name="wholesale_unit_price_naira" value="{{ form.wholesale_unit_price_naira.value|default:'0.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
+        </div>
+
+        <div>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Wholesale Carton Price (₦)</label>
+          <input id="registrationWholesaleCarton" type="number" step="0.01" min="0" name="wholesale_carton_price_naira" value="{{ form.wholesale_carton_price_naira.value|default:'0.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
+        </div>
+
+        <div>
+          <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Wholesale Discount (%)</label>
+          <input id="registrationWholesaleDiscount" type="number" step="0.01" min="0" max="100" name="wholesale_discount_percent" value="{{ form.wholesale_discount_percent.value|default:'0.00' }}" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
         </div>
       </div>
 
@@ -125,5 +154,42 @@ function syncPageDrugSchedule() {
     out.value = 'OTC';
   }
 }
+</script>
+<script>
+function setupWholesalePricing(unitRetail, cartonRetail, unitWholesale, cartonWholesale, discount) {
+  const inputs = [unitRetail, cartonRetail, unitWholesale, cartonWholesale, discount];
+  if (inputs.some(input => !input)) return;
+  const amount = input => Number.parseFloat(input.value);
+  const setDiscountedPrices = () => {
+    const rate = amount(discount);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return;
+    [ [unitRetail, unitWholesale], [cartonRetail, cartonWholesale] ].forEach(([retail, wholesale]) => {
+      const retailPrice = amount(retail);
+      if (Number.isFinite(retailPrice)) wholesale.value = (retailPrice * (1 - rate / 100)).toFixed(2);
+    });
+  };
+  const setDiscountFromPrice = (retail, wholesale, otherRetail, otherWholesale) => {
+    const retailPrice = amount(retail);
+    const wholesalePrice = amount(wholesale);
+    if (!Number.isFinite(retailPrice) || retailPrice <= 0 || !Number.isFinite(wholesalePrice)) return;
+    discount.value = Math.min(100, Math.max(0, (1 - wholesalePrice / retailPrice) * 100)).toFixed(2);
+    const otherRetailPrice = amount(otherRetail);
+    if (Number.isFinite(otherRetailPrice)) {
+      otherWholesale.value = (otherRetailPrice * (1 - amount(discount) / 100)).toFixed(2);
+    }
+  };
+  discount.addEventListener('input', setDiscountedPrices);
+  unitRetail.addEventListener('input', setDiscountedPrices);
+  cartonRetail.addEventListener('input', setDiscountedPrices);
+  unitWholesale.addEventListener('input', () => setDiscountFromPrice(unitRetail, unitWholesale, cartonRetail, cartonWholesale));
+  cartonWholesale.addEventListener('input', () => setDiscountFromPrice(cartonRetail, cartonWholesale, unitRetail, unitWholesale));
+}
+setupWholesalePricing(
+  document.querySelector('[name="selling_price_per_unit"]'),
+  document.querySelector('[name="carton_selling_price"]'),
+  document.getElementById('registrationWholesaleUnit'),
+  document.getElementById('registrationWholesaleCarton'),
+  document.getElementById('registrationWholesaleDiscount')
+);
 </script>
 {% endblock %}

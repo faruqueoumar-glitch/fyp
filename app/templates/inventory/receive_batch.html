@@ -44,13 +44,13 @@
         <!-- Repeatable Purchase Line Items Container -->
         <div id="purchaseItemsContainer" class="space-y-3">
           <div class="purchase-item-row p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 relative">
-            <div style="display: grid; grid-template-columns: 2fr 1.1fr 1.2fr 0.8fr 0.9fr; gap: 10px; align-items: end;">
+            <div style="display: grid; grid-template-columns: 2fr 1.1fr 1.2fr 0.8fr; gap: 10px; align-items: end;">
               <div>
                 <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Medicine *</label>
                 <select name="item_medication_id[]" required onchange="syncMedDefaults(this)" class="med-select w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
                   <option value="">Search / Select drug...</option>
                   {% for m in medications %}
-                  <option value="{{ m.id }}" data-cost="{{ m.unit_cost }}" data-sale="{{ m.selling_price_per_unit }}" data-unit="{{ m.unit }}">
+                  <option value="{{ m.id }}" data-cost="{{ m.unit_cost }}" data-carton-cost="{{ m.carton_cost }}" data-sale="{{ m.selling_price_per_unit }}" data-carton-sale="{{ m.carton_selling_price }}" data-wholesale-unit="{{ m.wholesale_unit_price_naira }}" data-wholesale-carton="{{ m.wholesale_carton_price_naira }}" data-wholesale-discount="{{ m.wholesale_discount_percent }}" data-unit="{{ m.unit }}">
                     {{ m.name }} ({{ m.sku }})
                   </option>
                   {% endfor %}
@@ -72,17 +72,50 @@
                 <input type="number" name="item_packs[]" min="1" required placeholder="0" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
               </div>
 
-              <div>
-                <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Cost (₦)</label>
-                <input type="number" step="0.01" min="0" name="item_cost[]" placeholder="0.00" class="item-cost w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
+            </div>
+
+            <div class="grid gap-3 mt-3" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+              <div class="p-3 rounded-lg bg-slate-100 border border-slate-200">
+                <h3 class="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-2">Cost prices (₦)</h3>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="text-[10px] font-semibold text-slate-500">Unit
+                    <input type="number" step="0.01" min="0" name="item_cost[]" placeholder="0.00" class="item-cost mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                  <label class="text-[10px] font-semibold text-slate-500">Carton
+                    <input type="number" step="0.01" min="0" name="item_carton_cost[]" placeholder="0.00" class="item-carton-cost mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                </div>
+              </div>
+
+              <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-100">
+                <h3 class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 mb-2">Retail / End-user prices (₦)</h3>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="text-[10px] font-semibold text-slate-500">Unit
+                    <input type="number" step="0.01" min="0" name="item_sale_price[]" placeholder="0.00" class="item-sale mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                  <label class="text-[10px] font-semibold text-slate-500">Carton
+                    <input type="number" step="0.01" min="0" name="item_carton_sale_price[]" placeholder="0.00" class="item-carton-sale mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                </div>
+              </div>
+
+              <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-100">
+                <h3 class="text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 mb-2">Wholesale prices</h3>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="text-[10px] font-semibold text-slate-500">Unit (₦)
+                    <input type="number" step="0.01" min="0" name="item_wholesale_unit_price[]" placeholder="0.00" class="item-wholesale-unit mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                  <label class="text-[10px] font-semibold text-slate-500">Carton (₦)
+                    <input type="number" step="0.01" min="0" name="item_wholesale_carton_price[]" placeholder="0.00" class="item-wholesale-carton mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                  <label class="text-[10px] font-semibold text-slate-500 col-span-2">Discount (%)
+                    <input type="number" step="0.01" min="0" max="100" name="item_wholesale_discount_percent[]" placeholder="0.00" class="item-wholesale-discount mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-indigo-800 focus:border-emerald-600 focus:outline-none">
+                  </label>
+                </div>
               </div>
             </div>
 
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 10px;">
-              <div style="width: 140px;">
-                <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Sale Price (₦)</label>
-                <input type="number" step="0.01" min="0" name="item_sale_price[]" placeholder="0.00" class="item-sale w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none">
-              </div>
+            <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
               <button type="button" onclick="removePurchaseRow(this)" class="remove-row-btn hidden text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-1 rounded-md hover:bg-rose-50 transition">
                 &times; Remove item
               </button>
@@ -113,10 +146,52 @@ function syncMedDefaults(selectEl) {
   const row = selectEl.closest('.purchase-item-row');
   const opt = selectEl.options[selectEl.selectedIndex];
   if (!row || !opt) return;
-  const costInput = row.querySelector('.item-cost');
-  const saleInput = row.querySelector('.item-sale');
-  if (costInput && opt.dataset.cost) costInput.value = opt.dataset.cost;
-  if (saleInput && opt.dataset.sale) saleInput.value = opt.dataset.sale;
+  const values = {
+    '.item-cost': opt.dataset.cost,
+    '.item-carton-cost': opt.dataset.cartonCost,
+    '.item-sale': opt.dataset.sale,
+    '.item-carton-sale': opt.dataset.cartonSale,
+    '.item-wholesale-unit': opt.dataset.wholesaleUnit,
+    '.item-wholesale-carton': opt.dataset.wholesaleCarton,
+    '.item-wholesale-discount': opt.dataset.wholesaleDiscount
+  };
+  Object.entries(values).forEach(([selector, value]) => {
+    const input = row.querySelector(selector);
+    if (input && value !== undefined) input.value = value;
+  });
+  setupReceiptWholesalePricing(row);
+}
+
+function setupReceiptWholesalePricing(row) {
+  const unitRetail = row.querySelector('.item-sale');
+  const cartonRetail = row.querySelector('.item-carton-sale');
+  const unitWholesale = row.querySelector('.item-wholesale-unit');
+  const cartonWholesale = row.querySelector('.item-wholesale-carton');
+  const discount = row.querySelector('.item-wholesale-discount');
+  const amount = input => Number.parseFloat(input.value);
+  const calculatePrices = () => {
+    const rate = amount(discount);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return;
+    [[unitRetail, unitWholesale], [cartonRetail, cartonWholesale]].forEach(([retail, wholesale]) => {
+      const retailPrice = amount(retail);
+      if (Number.isFinite(retailPrice)) wholesale.value = (retailPrice * (1 - rate / 100)).toFixed(2);
+    });
+  };
+  const calculateDiscount = (retail, wholesale, otherRetail, otherWholesale) => {
+    const retailPrice = amount(retail);
+    const wholesalePrice = amount(wholesale);
+    if (!Number.isFinite(retailPrice) || retailPrice <= 0 || !Number.isFinite(wholesalePrice)) return;
+    discount.value = Math.min(100, Math.max(0, (1 - wholesalePrice / retailPrice) * 100)).toFixed(2);
+    const otherRetailPrice = amount(otherRetail);
+    if (Number.isFinite(otherRetailPrice)) {
+      otherWholesale.value = (otherRetailPrice * (1 - amount(discount) / 100)).toFixed(2);
+    }
+  };
+  discount.oninput = calculatePrices;
+  unitRetail.oninput = calculatePrices;
+  cartonRetail.oninput = calculatePrices;
+  unitWholesale.oninput = () => calculateDiscount(unitRetail, unitWholesale, cartonRetail, cartonWholesale);
+  cartonWholesale.oninput = () => calculateDiscount(cartonRetail, cartonWholesale, unitRetail, unitWholesale);
 }
 
 function addPurchaseRow() {
@@ -125,6 +200,9 @@ function addPurchaseRow() {
   const clone = firstRow.cloneNode(true);
   clone.querySelectorAll('input').forEach(inp => inp.value = '');
   clone.querySelectorAll('select').forEach(sel => sel.selectedIndex = 0);
+  clone.querySelectorAll('.item-wholesale-unit, .item-wholesale-carton, .item-wholesale-discount').forEach(input => {
+    input.oninput = null;
+  });
   const removeBtn = clone.querySelector('.remove-row-btn');
   if (removeBtn) removeBtn.classList.remove('hidden');
   container.appendChild(clone);

@@ -5,6 +5,7 @@ import secrets
 import os
 from functools import wraps
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from django.conf import settings
 from django.contrib import messages
 from django.views.decorators.cache import never_cache
@@ -76,41 +77,72 @@ def log_audit_trail(request, action_type, affected_entity, entity_pk, before_dat
     )
 
 
+MEDICATION_PRICE_FIELDS = (
+    'unit_cost',
+    'carton_cost',
+    'selling_price_per_unit',
+    'carton_selling_price',
+    'wholesale_unit_price_naira',
+    'wholesale_carton_price_naira',
+    'wholesale_discount_percent',
+)
+
+
+def _update_medication_prices(request, medication, pricing, reason):
+    before_data = {}
+    after_data = {}
+    changed_fields = []
+    for field in MEDICATION_PRICE_FIELDS:
+        value = pricing.get(field)
+        if value is not None and value != getattr(medication, field):
+            before_data[field] = getattr(medication, field)
+            after_data[field] = value
+            setattr(medication, field, value)
+            changed_fields.append(field)
+    if changed_fields:
+        medication.save(update_fields=changed_fields + ['updated_at'])
+        log_audit_trail(
+            request, 'CONFIG_CHANGE', 'Medication', medication.id,
+            before_data, after_data, reason
+        )
+    return bool(changed_fields)
+
+
 DEFAULT_SUPPLIERS = [
     {
         'name': 'Fidson Healthcare Plc',
         'contact_person': 'Dr. Alabi Williams',
         'email': 'orders@fidson.com',
         'phone': '+234-1-342-9100',
-        'physical_address': '26, Kofo Abayomi Street, Victoria Island, Lagos, Nigeria'
+        'address': '26, Kofo Abayomi Street, Victoria Island, Lagos, Nigeria'
     },
     {
         'name': 'May & Baker Nigeria Plc',
         'contact_person': 'Mrs. Chidimma Okeke',
         'email': 'sales@may-baker.com',
         'phone': '+234-1-280-5160',
-        'physical_address': '1, May & Baker Avenue, Ikeja, Lagos, Nigeria'
+        'address': '1, May & Baker Avenue, Ikeja, Lagos, Nigeria'
     },
     {
         'name': 'Emzor Pharmaceutical Industries',
         'contact_person': 'Chief Emeka Nnamdi',
         'email': 'supply@emzorpharma.com',
         'phone': '+234-1-460-7000',
-        'physical_address': 'Plot 3C, Block E, Isolo Industrial Estate, Lagos, Nigeria'
+        'address': 'Plot 3C, Block E, Isolo Industrial Estate, Lagos, Nigeria'
     },
     {
         'name': 'Swiss Pharma Nigeria Limited (Swipha)',
         'contact_person': 'Pharm. Yusuf Bello',
         'email': 'info@swiphanigeria.com',
         'phone': '+234-1-492-0543',
-        'physical_address': '5, Farm Cave Road, Agege Industrial Estate, Lagos, Nigeria'
+        'address': '5, Farm Cave Road, Agege Industrial Estate, Lagos, Nigeria'
     },
     {
         'name': 'GlaxoSmithKline Consumer Nigeria',
         'contact_person': 'Pharm. Sarah Johnson',
         'email': 'ng.orders@gsk.com',
         'phone': '+234-1-271-8000',
-        'physical_address': '1, Industrial Avenue, Ilupeju, Lagos, Nigeria'
+        'address': '1, Industrial Avenue, Ilupeju, Lagos, Nigeria'
     }
 ]
 
@@ -943,7 +975,7 @@ def receive_batch_view(request):
     form = GoodsReceiptForm(request.POST or None)
 
     if request.method == 'POST' and request.POST.get('multi_purchase_mode') == '1':
-        from decimal import Decimal
+        from decimal import Decimal, InvalidOperation
         supplier_id = request.POST.get('supplier_id', '').strip()
         invoice_number = request.POST.get('invoice_number', '').strip() or 'N/A'
         amount_paid = request.POST.get('amount_paid', '').strip() or '0'
@@ -955,6 +987,45 @@ def receive_batch_view(request):
         packs_list = request.POST.getlist('item_packs[]')
         costs = request.POST.getlist('item_cost[]')
         sale_prices = request.POST.getlist('item_sale_price[]')
+        carton_costs = request.POST.getlist('item_carton_cost[]')
+        carton_sale_prices = request.POST.getlist('item_carton_sale_price[]')
+        wholesale_unit_prices = request.POST.getlist('item_wholesale_unit_price[]')
+        wholesale_carton_prices = request.POST.getlist('item_wholesale_carton_price[]')
+        wholesale_discounts = request.POST.getlist('item_wholesale_discount_percent[]')
+        pricing_input_fields = {
+            'unit_cost': costs,
+            'carton_cost': carton_costs,
+            'selling_price_per_unit': sale_prices,
+            'carton_selling_price': carton_sale_prices,
+            'wholesale_unit_price_naira': wholesale_unit_prices,
+            'wholesale_carton_price_naira': wholesale_carton_prices,
+            'wholesale_discount_percent': wholesale_discounts,
+        }
+        pricing_rows = []
+        for idx in range(len(med_ids)):
+            pricing = {}
+            for field, posted_values in pricing_input_fields.items():
+                raw_value = posted_values[idx].strip() if idx < len(posted_values) else ''
+                if not raw_value:
+                    pricing[field] = None
+                    continue
+                try:
+                    value = Decimal(raw_value)
+                except InvalidOperation:
+                    value = None
+                if value is None or not value.is_finite() or value < 0:
+                    messages.error(request, f"Enter a valid non-negative price or discount for purchase item {idx + 1}.")
+                    return render(request, 'inventory/receive_batch.html', {
+                        'form': form, 'medications': medications, 'suppliers': suppliers
+                    })
+                maximum = Decimal('100') if field == 'wholesale_discount_percent' else Decimal('99999999.99')
+                if value.as_tuple().exponent < -2 or value > maximum:
+                    messages.error(request, f"Enter no more than two decimal places and a valid range for purchase item {idx + 1}.")
+                    return render(request, 'inventory/receive_batch.html', {
+                        'form': form, 'medications': medications, 'suppliers': suppliers
+                    })
+                pricing[field] = value
+            pricing_rows.append(pricing)
 
         today = timezone.now().date()
         created_count = 0
@@ -982,52 +1053,42 @@ def receive_batch_view(request):
                     'form': form, 'medications': medications, 'suppliers': suppliers
                 })
 
-            prev_stock = med.current_stock
-            # Update unit cost & unit selling price if entered
-            updated_fields = []
-            try:
-                c_val = Decimal(costs[idx].strip()) if idx < len(costs) and costs[idx].strip() else None
-                if c_val is not None and c_val > 0:
-                    med.unit_cost = c_val
-                    updated_fields.append('unit_cost')
-            except Exception:
-                pass
-            try:
-                s_val = Decimal(sale_prices[idx].strip()) if idx < len(sale_prices) and sale_prices[idx].strip() else None
-                if s_val is not None and s_val > 0:
-                    med.selling_price_per_unit = s_val
-                    updated_fields.append('selling_price_per_unit')
-            except Exception:
-                pass
-            if updated_fields:
-                med.save(update_fields=updated_fields)
-
-            batch = MedicationBatch.objects.create(
-                medication=med,
-                supplier=supplier_obj,
-                batch_number=b_num,
-                initial_quantity=qty,
-                quantity=qty,
-                manufacture_date=today,
-                expiry_date=exp_str,
-            )
-            created_count += 1
-            log_audit_trail(
-                request,
-                'STOCK_RECEIPT',
-                'MedicationBatch',
-                batch.id,
-                {'medication': med.name, 'previous_stock': prev_stock},
-                {
-                    'medication': med.name,
-                    'batch_number': batch.batch_number,
-                    'received_qty': batch.quantity,
-                    'new_stock': med.current_stock,
-                    'invoice_number': invoice_number,
-                    'amount_paid': amount_paid,
-                },
-                f"Purchase Invoice {invoice_number}: Batch {batch.batch_number} ({qty} {med.unit}) received from {supplier_obj.name if supplier_obj else 'N/A'}"
-            )
+            with transaction.atomic():
+                med = Medication.objects.select_for_update().get(pk=med.pk)
+                list(med.batches.select_for_update().values_list('id', flat=True))
+                prev_stock = med.current_stock
+                _update_medication_prices(
+                    request, med, pricing_rows[idx],
+                    f"Pricing updated during goods receipt: Invoice {invoice_number}"
+                )
+                batch = MedicationBatch.objects.create(
+                    medication=med,
+                    supplier=supplier_obj,
+                    batch_number=b_num,
+                    initial_quantity=qty,
+                    quantity=qty,
+                    manufacture_date=today,
+                    expiry_date=exp_str,
+                    wholesale_unit_price_naira=med.wholesale_unit_price_naira,
+                    wholesale_carton_price_naira=med.wholesale_carton_price_naira,
+                )
+                created_count += 1
+                log_audit_trail(
+                    request,
+                    'STOCK_RECEIPT',
+                    'MedicationBatch',
+                    batch.id,
+                    {'medication': med.name, 'previous_stock': prev_stock},
+                    {
+                        'medication': med.name,
+                        'batch_number': batch.batch_number,
+                        'received_qty': batch.quantity,
+                        'new_stock': med.current_stock,
+                        'invoice_number': invoice_number,
+                        'amount_paid': amount_paid,
+                    },
+                    f"Purchase Invoice {invoice_number}: Batch {batch.batch_number} ({qty} {med.unit}) received from {supplier_obj.name if supplier_obj else 'N/A'}"
+                )
             NotificationService.send_bulk_notification(
                 recipients=User.objects.all(),
                 actor=request.user,
@@ -1045,18 +1106,44 @@ def receive_batch_view(request):
 
     elif request.method == 'POST' and form.is_valid():
         batch = form.save(commit=False)
-        batch.quantity = batch.initial_quantity
-        batch.save()
-        med = batch.medication
-        log_audit_trail(
-            request,
-            'STOCK_RECEIPT',
-            'MedicationBatch',
-            batch.id,
-            {'medication': med.name, 'previous_stock': med.current_stock - batch.quantity},
-            {'medication': med.name, 'batch_number': batch.batch_number, 'received_qty': batch.quantity, 'new_stock': med.current_stock},
-            f"Goods Receipt intake: Batch {batch.batch_number} received from {batch.supplier.name if batch.supplier else 'N/A'}"
-        )
+        pricing = {
+            field: form.cleaned_data.get(field)
+            for field in MEDICATION_PRICE_FIELDS
+        }
+        with transaction.atomic():
+            med = Medication.objects.select_for_update().get(pk=batch.medication_id)
+            list(med.batches.select_for_update().values_list('id', flat=True))
+            prev_stock = med.current_stock
+            _update_medication_prices(
+                request, med, pricing, 'Pricing updated during goods receipt'
+            )
+            batch.medication = med
+            batch.quantity = batch.initial_quantity
+            batch.wholesale_unit_price_naira = (
+                form.cleaned_data.get('wholesale_unit_price_naira')
+                if form.cleaned_data.get('wholesale_unit_price_naira') is not None
+                else med.wholesale_unit_price_naira
+            )
+            batch.wholesale_carton_price_naira = (
+                form.cleaned_data.get('wholesale_carton_price_naira')
+                if form.cleaned_data.get('wholesale_carton_price_naira') is not None
+                else med.wholesale_carton_price_naira
+            )
+            batch.wholesale_sachet_price_naira = (
+                form.cleaned_data.get('wholesale_sachet_price_naira')
+                if form.cleaned_data.get('wholesale_sachet_price_naira') is not None
+                else med.wholesale_sachet_price_naira
+            )
+            batch.save()
+            log_audit_trail(
+                request,
+                'STOCK_RECEIPT',
+                'MedicationBatch',
+                batch.id,
+                {'medication': med.name, 'previous_stock': prev_stock},
+                {'medication': med.name, 'batch_number': batch.batch_number, 'received_qty': batch.quantity, 'new_stock': med.current_stock},
+                f"Goods Receipt intake: Batch {batch.batch_number} received from {batch.supplier.name if batch.supplier else 'N/A'}"
+            )
         messages.success(request, f"Goods Receipt committed! Batch {batch.batch_number} ({batch.quantity} {med.unit}) added for {med.name}.")
         return redirect('medications_list')
 
@@ -1164,7 +1251,15 @@ def add_medication_view(request):
     form = MedicationForm(request.POST or None, pharmacy=pharmacy)
     if request.method == 'POST' and form.is_valid():
         med = form.save()
-        log_audit_trail(request, 'CONFIG_CHANGE', 'Medication', med.id, {}, {'name': med.name, 'sku': med.sku}, 'New Drug Registered')
+        log_audit_trail(
+            request, 'CONFIG_CHANGE', 'Medication', med.id, {},
+            {
+                'name': med.name,
+                'sku': med.sku,
+                **{field: getattr(med, field) for field in MEDICATION_PRICE_FIELDS},
+            },
+            'New Drug Registered'
+        )
         messages.success(request, f"Medication '{med.name}' registered with computed ROP: {med.reorder_point} and EOQ: {med.eoq}.")
     return render(request, 'medications/add.html', {'form': form})
 
@@ -1402,13 +1497,17 @@ def export_report_csv(request):
 def fefo_dispense_view(request):
     """Multi-item FEFO dispensing and POS sales management view."""
     ensure_master_defaults()
+    buyer_type = _normalize_buyer_type(request.session.get('buyer_type')) or 'RETAIL'
+    request.session['buyer_type'] = buyer_type
     today = timezone.now().date()
     
     medications = Medication.objects.all().select_related('section', 'supplier').prefetch_related('batches').order_by('name')
     
     catalog = {}
     for med in medications:
-        active_batches = med.batches.filter(quantity__gt=0, expiry_date__gt=today).order_by('expiry_date')
+        active_batches = med.batches.filter(
+            quantity__gt=0, expiry_date__gt=today
+        ).order_by('expiry_date', 'id')
         batches_list = [{
             'id': b.id,
             'batch_number': b.batch_number,
@@ -1424,11 +1523,15 @@ def fefo_dispense_view(request):
             'unit': med.unit,
             'section': med.section.name if med.section else 'General',
             'supplier': med.supplier.name if med.supplier else 'N/A',
-            'selling_price': float(med.selling_price_per_unit),
+            'selling_price': str(med.selling_price_per_unit),
             'units_per_sachet': int(getattr(med, 'units_per_sachet', 10) or 1),
-            'sachet_selling_price': float(getattr(med, 'sachet_selling_price', 0) or 0),
+            'sachet_selling_price': str(getattr(med, 'sachet_selling_price', 0) or 0),
             'units_per_carton': int(getattr(med, 'units_per_carton', 100) or 1),
-            'carton_selling_price': float(getattr(med, 'carton_selling_price', 0) or 0),
+            'carton_selling_price': str(getattr(med, 'carton_selling_price', 0) or 0),
+            'wholesale_unit_price_naira': str(med.wholesale_unit_price_naira),
+            'wholesale_sachet_price_naira': str(med.wholesale_sachet_price_naira),
+            'wholesale_carton_price_naira': str(med.wholesale_carton_price_naira),
+            'wholesale_discount_percent': str(med.wholesale_discount_percent),
             'non_expired_stock': med.non_expired_stock,
             'reorder_point': med.reorder_point,
             'min_level': med.min_level,
@@ -1451,9 +1554,23 @@ def fefo_dispense_view(request):
         'today_units_total': today_units_total,
         'recent_sales': recent_sales,
         'payment_methods': SalesTransaction.PAYMENT_METHODS,
-        'selected_med_id': request.GET.get('medication', '')
+        'selected_med_id': request.GET.get('medication', ''),
+        'buyer_type': buyer_type,
     }
     return render(request, 'inventory/fefo_dispense.html', context)
+
+
+def _normalize_buyer_type(value):
+    normalized = str(value or '').strip().upper()
+    if normalized in ('RETAIL', 'END_USER'):
+        return 'RETAIL'
+    if normalized in ('WHOLESALE', 'RESELLER'):
+        return 'WHOLESALE'
+    return None
+
+
+def _money(value):
+    return Decimal(str(value or '0')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 def _resolve_tier_pricing(medication, pack_tier, buyer_type='RETAIL'):
@@ -1467,42 +1584,82 @@ def _resolve_tier_pricing(medication, pack_tier, buyer_type='RETAIL'):
     if tier not in ('UNIT', 'SACHET', 'CARTON'):
         tier = 'UNIT'
     
-    is_wholesale = buyer_type == 'WHOLESALE'
+    is_wholesale = _normalize_buyer_type(buyer_type) == 'WHOLESALE'
+    discount_percent = min(
+        max(_money(getattr(medication, 'wholesale_discount_percent', 0)), Decimal('0.00')),
+        Decimal('100.00'),
+    )
+
+    def resolve_price(retail_price, wholesale_price):
+        retail_price = _money(retail_price)
+        if not is_wholesale:
+            return retail_price
+        wholesale_price = _money(wholesale_price)
+        if wholesale_price > 0:
+            return wholesale_price
+        if discount_percent > 0:
+            return _money(retail_price * (Decimal('100') - discount_percent) / Decimal('100'))
+        return retail_price
     
     if tier == 'SACHET':
         multiplier = max(1, int(getattr(medication, 'units_per_sachet', 1) or 1))
-        if is_wholesale:
-            tier_price = float(getattr(medication, 'wholesale_sachet_price_naira', 0) or 0)
-            if tier_price <= 0:
-                tier_price = float(medication.sachet_selling_price)
-        else:
-            tier_price = float(getattr(medication, 'sachet_selling_price', 0) or 0)
-            if tier_price <= 0:
-                tier_price = float(medication.selling_price_per_unit) * multiplier
+        retail_price = _money(getattr(medication, 'sachet_selling_price', 0))
+        if retail_price <= 0:
+            retail_price = _money(medication.selling_price_per_unit * multiplier)
+        tier_price = resolve_price(
+            retail_price, getattr(medication, 'wholesale_sachet_price_naira', 0)
+        )
         tier_label = f"Sachet ({multiplier} {medication.unit})"
     elif tier == 'CARTON':
         multiplier = max(1, int(getattr(medication, 'units_per_carton', 1) or 1))
-        if is_wholesale:
-            tier_price = float(getattr(medication, 'wholesale_carton_price_naira', 0) or 0)
-            if tier_price <= 0:
-                tier_price = float(medication.carton_selling_price)
-        else:
-            tier_price = float(getattr(medication, 'carton_selling_price', 0) or 0)
-            if tier_price <= 0:
-                tier_price = float(medication.selling_price_per_unit) * multiplier
+        retail_price = _money(getattr(medication, 'carton_selling_price', 0))
+        if retail_price <= 0:
+            retail_price = _money(medication.selling_price_per_unit * multiplier)
+        tier_price = resolve_price(
+            retail_price, getattr(medication, 'wholesale_carton_price_naira', 0)
+        )
         tier_label = f"Carton ({multiplier} {medication.unit})"
     else:
         multiplier = 1
-        if is_wholesale:
-            tier_price = float(getattr(medication, 'wholesale_unit_price_naira', 0) or 0)
-            if tier_price <= 0:
-                tier_price = float(medication.selling_price_per_unit)
-        else:
-            multiplier = 1
-            tier_price = float(medication.selling_price_per_unit)
+        retail_price = _money(medication.selling_price_per_unit)
+        tier_price = resolve_price(
+            retail_price, getattr(medication, 'wholesale_unit_price_naira', 0)
+        )
         tier_label = f"Unit ({medication.unit})"
-    effective_unit_price = round(tier_price / multiplier, 4)
+    effective_unit_price = _money(tier_price / multiplier)
     return tier, tier_label, multiplier, tier_price, effective_unit_price
+
+
+def _reprice_cart_item(medication, item, buyer_type):
+    tier, tier_label, multiplier, pack_price, unit_price = _resolve_tier_pricing(
+        medication, item.get('pack_tier', 'UNIT'), buyer_type
+    )
+    _, _, _, retail_pack_price, retail_unit_price = _resolve_tier_pricing(
+        medication, tier, 'RETAIL'
+    )
+    pack_quantity = int(item.get('pack_quantity', item.get('quantity', 1)))
+    item.update({
+        'pack_tier': tier,
+        'tier_label': tier_label,
+        'multiplier': multiplier,
+        'pack_quantity': pack_quantity,
+        'base_units': pack_quantity * multiplier,
+        'quantity': pack_quantity * multiplier,
+        'pack_price': str(pack_price),
+        'unit_price': str(unit_price),
+        'retail_pack_price': str(retail_pack_price),
+        'retail_unit_price': str(retail_unit_price),
+        'discount_per_pack': str(max(retail_pack_price - pack_price, Decimal('0.00'))),
+        'buyer_type': buyer_type,
+    })
+    return item
+
+
+def _reprice_cart(cart, buyer_type):
+    for item in cart.values():
+        medication = get_object_or_404(Medication, id=item['medication_id'])
+        _reprice_cart_item(medication, item, buyer_type)
+    return cart
 
 
 @require_permission('dispense_stock')
@@ -1516,19 +1673,17 @@ def cart_add_item(request):
         medication_id = data.get('medication_id')
         pack_quantity = int(data.get('quantity', 1))
         pack_tier = (data.get('pack_tier') or 'UNIT').upper()
-        buyer_type = (data.get('buyer_type') or 'RETAIL').upper()
-
-        # Normalize buyer_type: map RETAIL/END_USER -> RETAIL, WHOLESALE/RESELLER -> WHOLESALE
-        if buyer_type in ('END_USER', 'RETAIL'):
-            buyer_type = 'RETAIL'
-        elif buyer_type in ('WHOLESALE', 'RESELLER'):
-            buyer_type = 'WHOLESALE'
+        buyer_type = _normalize_buyer_type(
+            data.get('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
+        )
+        if buyer_type is None:
+            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
 
         if pack_quantity <= 0:
             return JsonResponse({'error': 'Quantity must be greater than zero'}, status=400)
 
         medication = get_object_or_404(Medication, id=medication_id)
-        tier, tier_label, multiplier, tier_price, effective_unit_price = _resolve_tier_pricing(
+        tier, tier_label, multiplier, _, _ = _resolve_tier_pricing(
             medication, pack_tier, buyer_type
         )
         base_units_to_add = pack_quantity * multiplier
@@ -1539,10 +1694,8 @@ def cart_add_item(request):
         if available_stock <= 0:
             return JsonResponse({'error': f'{medication.name} is out of stock or expired.'}, status=400)
 
-        if 'cart' not in request.session:
-            request.session['cart'] = {}
-
-        cart = request.session['cart']
+        cart = request.session.get('cart', {})
+        _reprice_cart(cart, buyer_type)
         cart_key = f"{medication.id}:{tier}"
 
         # Total base units across all tiers of this medication already in cart
@@ -1559,11 +1712,7 @@ def cart_add_item(request):
 
         if cart_key in cart:
             cart[cart_key]['pack_quantity'] = int(cart[cart_key].get('pack_quantity', 1)) + pack_quantity
-            cart[cart_key]['base_units'] = cart[cart_key]['pack_quantity'] * multiplier
-            cart[cart_key]['quantity'] = cart[cart_key]['base_units']
-            cart[cart_key]['pack_price'] = tier_price
-            cart[cart_key]['unit_price'] = effective_unit_price
-            cart[cart_key]['buyer_type'] = buyer_type
+            _reprice_cart_item(medication, cart[cart_key], buyer_type)
         else:
             cart[cart_key] = {
                 'cart_key': cart_key,
@@ -1571,17 +1720,13 @@ def cart_add_item(request):
                 'name': medication.name,
                 'sku': medication.sku,
                 'unit': medication.unit,
-                'pack_tier': tier,
-                'tier_label': tier_label,
-                'multiplier': multiplier,
                 'pack_quantity': pack_quantity,
-                'pack_price': tier_price,
                 'base_units': base_units_to_add,
                 'quantity': base_units_to_add,
-                'unit_price': effective_unit_price,
-                'buyer_type': buyer_type,
             }
+            _reprice_cart_item(medication, cart[cart_key], buyer_type)
 
+        request.session['buyer_type'] = buyer_type
         request.session['cart'] = cart
         request.session.modified = True
 
@@ -1592,6 +1737,30 @@ def cart_add_item(request):
             'unique_items': len(cart)
         })
 
+    except Exception as e:
+        return JsonResponse({'error': str(e)}, status=400)
+
+
+@require_permission('dispense_stock')
+def cart_set_buyer_type(request):
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Invalid request method'}, status=400)
+    try:
+        data = json.loads(request.body)
+        buyer_type = _normalize_buyer_type(data.get('buyer_type'))
+        if buyer_type is None:
+            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
+        cart = request.session.get('cart', {})
+        _reprice_cart(cart, buyer_type)
+        request.session['buyer_type'] = buyer_type
+        request.session['cart'] = cart
+        request.session.modified = True
+        return JsonResponse({
+            'success': True,
+            'buyer_type': buyer_type,
+            'cart_count': sum(int(item.get('base_units', 0)) for item in cart.values()),
+            'unique_items': len(cart),
+        })
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=400)
 
@@ -1614,12 +1783,11 @@ def cart_update_item(request):
         if cart_key not in cart:
             return JsonResponse({'error': 'Item not in cart'}, status=404)
 
-        # Preserve or update buyer_type when updating quantity
-        existing_buyer_type = cart[cart_key].get('buyer_type', 'RETAIL')
-        if existing_buyer_type in ('END_USER', 'RETAIL'):
-            existing_buyer_type = 'RETAIL'
-        elif existing_buyer_type in ('WHOLESALE', 'RESELLER'):
-            existing_buyer_type = 'WHOLESALE'
+        buyer_type = _normalize_buyer_type(
+            request.session.get('buyer_type') or cart[cart_key].get('buyer_type') or 'RETAIL'
+        )
+        if buyer_type is None:
+            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
 
         if pack_quantity <= 0:
             del cart[cart_key]
@@ -1634,6 +1802,7 @@ def cart_update_item(request):
 
         entry = cart[cart_key]
         medication = get_object_or_404(Medication, id=entry['medication_id'])
+        _reprice_cart_item(medication, entry, buyer_type)
         multiplier = max(1, int(entry.get('multiplier', 1)))
         new_base_units = pack_quantity * multiplier
 
@@ -1654,6 +1823,8 @@ def cart_update_item(request):
         entry['pack_quantity'] = pack_quantity
         entry['base_units'] = new_base_units
         entry['quantity'] = new_base_units
+        _reprice_cart_item(medication, entry, buyer_type)
+        request.session['buyer_type'] = buyer_type
         request.session['cart'] = cart
         request.session.modified = True
 
@@ -1705,32 +1876,47 @@ def cart_remove_item(request):
 
 @require_permission('dispense_stock')
 def cart_get_contents(request):
-    """AJAX endpoint to get current cart contents and totals with live stock counts (selling prices only)."""
-    if 'cart' not in request.session:
+    """Return tenant-scoped cart details with Decimal retail and discounted totals."""
+    buyer_type = _normalize_buyer_type(request.session.get('buyer_type')) or 'RETAIL'
+    cart = request.session.get('cart', {})
+    if not cart:
         return JsonResponse({
             'items': [],
             'total_units': 0,
-            'total_naira': 0.00,
-            'item_count': 0
+            'total_naira': '0.00',
+            'retail_total_naira': '0.00',
+            'discount_saved_naira': '0.00',
+            'item_count': 0,
+            'buyer_type': buyer_type,
         })
 
-    cart = request.session['cart']
     items = []
-    total_naira = 0.0
+    total_naira = Decimal('0.00')
+    retail_total_naira = Decimal('0.00')
+    discount_saved_naira = Decimal('0.00')
     total_units = 0
     today = timezone.now().date()
 
     for cart_key, item in cart.items():
         pack_qty = int(item.get('pack_quantity', item.get('quantity', 1)))
-        pack_tier = item.get('pack_tier', 'UNIT')
-        multiplier = max(1, int(item.get('multiplier', 1)))
-        base_units = int(item.get('base_units', pack_qty * multiplier))
-        pack_price = float(item.get('pack_price', item.get('unit_price', 0)))
-        subtotal = round(pack_qty * pack_price, 2)
+        med = Medication.objects.filter(id=item['medication_id']).first()
+        if med is None:
+            return JsonResponse({'error': 'A medication in this cart is no longer available.'}, status=404)
+        _reprice_cart_item(med, item, buyer_type)
+        pack_tier = item['pack_tier']
+        multiplier = int(item['multiplier'])
+        base_units = pack_qty * multiplier
+        pack_price = _money(item['pack_price'])
+        retail_pack_price = _money(item['retail_pack_price'])
+        discount_per_pack = _money(item['discount_per_pack'])
+        subtotal = pack_price * pack_qty
+        retail_subtotal = retail_pack_price * pack_qty
+        discount_saved = discount_per_pack * pack_qty
         total_naira += subtotal
+        retail_total_naira += retail_subtotal
+        discount_saved_naira += discount_saved
         total_units += base_units
 
-        med = Medication.objects.filter(id=item['medication_id']).first()
         available_stock = med.batches.filter(quantity__gt=0, expiry_date__gt=today).aggregate(Sum('quantity'))['quantity__sum'] or 0 if med else 0
 
         sched = med.drug_schedule if med else 'OTC'
@@ -1744,24 +1930,33 @@ def cart_get_contents(request):
             'tier_label': item.get('tier_label', f"{pack_tier.title()} ({multiplier} {item['unit']})"),
             'multiplier': multiplier,
             'pack_quantity': pack_qty,
-            'pack_price': pack_price,
+            'pack_price': f'{pack_price:.2f}',
+            'retail_pack_price': f'{retail_pack_price:.2f}',
+            'retail_subtotal': f'{retail_subtotal:.2f}',
+            'discount_saved': f'{discount_saved:.2f}',
             'base_units': base_units,
             'drug_schedule': sched,
             'is_restricted': sched in ('POM', 'CONTROLLED'),
             'quantity': pack_qty,
-            'unit_price': pack_price,
-            'subtotal': subtotal,
+            'unit_price': item['unit_price'],
+            'subtotal': f'{subtotal:.2f}',
             'available_stock': available_stock,
-            'buyer_type': item.get('buyer_type', 'END_USER'),
+            'buyer_type': buyer_type,
         })
 
+    request.session['buyer_type'] = buyer_type
+    request.session['cart'] = cart
+    request.session.modified = True
     has_restricted = any(it['is_restricted'] for it in items)
     has_controlled = any(it['drug_schedule'] == 'CONTROLLED' for it in items)
     return JsonResponse({
         'items': items,
         'total_units': total_units,
-        'total_naira': round(total_naira, 2),
+        'total_naira': f'{total_naira:.2f}',
+        'retail_total_naira': f'{retail_total_naira:.2f}',
+        'discount_saved_naira': f'{discount_saved_naira:.2f}',
         'item_count': len(items),
+        'buyer_type': buyer_type,
         'has_restricted': has_restricted,
         'has_controlled': has_controlled,
     })
@@ -1806,12 +2001,15 @@ def checkout_and_dispense(request):
         payment_method = data.get('payment_method', 'CASH').strip()
         if payment_method == 'POS':
             payment_method = 'POS_CARD'
-        buyer_type = (data.get('buyer_type') or 'END_USER').strip().upper()
-        if buyer_type not in ('END_USER', 'RESELLER'):
-            buyer_type = 'END_USER'
+        buyer_type = _normalize_buyer_type(
+            data.get('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
+        )
+        if buyer_type is None:
+            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
         notes = data.get('notes', '').strip()
 
         cart = request.session['cart']
+        request.session['buyer_type'] = buyer_type
         today = timezone.now().date()
 
         med_ids = [int(item['medication_id']) for item in cart.values() if item.get('medication_id')]
@@ -1840,22 +2038,34 @@ def checkout_and_dispense(request):
                 notes=notes
             )
 
-            total_amount = 0
+            total_amount = Decimal('0.00')
+            total_discount = Decimal('0.00')
             dispensed_summary = []
 
-            for med_id_str, cart_item in cart.items():
+            for cart_item in cart.values():
                 medication_id = cart_item['medication_id']
                 pack_tier = cart_item.get('pack_tier', 'UNIT')
-                multiplier = max(1, int(cart_item.get('multiplier', 1)))
                 pack_quantity = int(cart_item.get('pack_quantity', cart_item.get('quantity', 1)))
-                pack_price = float(cart_item.get('pack_price', cart_item.get('unit_price', 0)))
-                quantity_to_dispense = int(cart_item.get('base_units', pack_quantity * multiplier))
-                unit_price = float(cart_item.get('unit_price', pack_price / multiplier))
+                if pack_quantity <= 0:
+                    raise ValueError(f"Invalid quantity for {cart_item.get('name', 'cart item')}.")
 
                 medication = get_object_or_404(Medication, id=medication_id)
+                tier, tier_label, multiplier, pack_price, unit_price = _resolve_tier_pricing(
+                    medication, pack_tier, buyer_type
+                )
+                _, _, _, retail_pack_price, retail_unit_price = _resolve_tier_pricing(
+                    medication, tier, 'RETAIL'
+                )
+                quantity_to_dispense = pack_quantity * multiplier
+                discount_per_pack = max(retail_pack_price - pack_price, Decimal('0.00'))
+                item_discount = discount_per_pack * pack_quantity
 
                 # FEFO: Get active non-expired batches ordered by earliest expiry date first
-                active_batches = medication.batches.filter(quantity__gt=0, expiry_date__gt=today).order_by('expiry_date')
+                active_batches = list(
+                    medication.batches.select_for_update().filter(
+                        quantity__gt=0, expiry_date__gt=today
+                    ).order_by('expiry_date', 'id')
+                )
 
                 total_available = sum(b.quantity for b in active_batches)
                 if quantity_to_dispense > total_available:
@@ -1884,12 +2094,19 @@ def checkout_and_dispense(request):
                 after_stock = medication.current_stock
 
                 # Create sales transaction item
-                subtotal = quantity_to_dispense * unit_price
+                subtotal = pack_price * pack_quantity
                 total_amount += subtotal
+                total_discount += item_discount
 
                 SalesTransactionItem.objects.create(
                     sales_transaction=sales_tx,
                     medication=medication,
+                    buyer_type=buyer_type,
+                    pack_tier=tier,
+                    pack_quantity=pack_quantity,
+                    pack_price_naira=pack_price,
+                    retail_unit_price_naira=retail_unit_price,
+                    discount_amount_naira=item_discount,
                     quantity_sold=quantity_to_dispense,
                     unit_price_naira=unit_price,
                     subtotal_naira=subtotal
@@ -1901,8 +2118,11 @@ def checkout_and_dispense(request):
                     'sku': medication.sku,
                     'unit': medication.unit,
                     'quantity': quantity_to_dispense,
-                    'unit_price': unit_price,
-                    'subtotal': subtotal,
+                    'unit_price': str(unit_price),
+                    'retail_price': str(retail_pack_price),
+                    'discount_amount_naira': f'{item_discount:.2f}',
+                    'subtotal': f'{subtotal:.2f}',
+                    'tier_label': tier_label,
                     'batches': batch_details,
                     'before_stock': before_stock,
                     'remaining_stock': after_stock
@@ -1920,8 +2140,11 @@ def checkout_and_dispense(request):
                         'stock': after_stock,
                         'dispensed_qty': quantity_to_dispense,
                         'batches': batch_str_list,
-                        'unit_price_naira': float(unit_price),
-                        'subtotal_naira': float(subtotal),
+                        'buyer_type': buyer_type,
+                        'retail_pack_price_naira': str(retail_pack_price),
+                        'discount_amount_naira': str(item_discount),
+                        'unit_price_naira': str(unit_price),
+                        'subtotal_naira': str(subtotal),
                         'transaction_ref': sales_tx.transaction_ref
                     },
                     f"POS Sale #{sales_tx.transaction_ref}: Dispensed {quantity_to_dispense} {medication.unit} @ ₦{unit_price:,.2f} ({sales_tx.get_payment_method_display()})"
@@ -1956,6 +2179,7 @@ def checkout_and_dispense(request):
 
             # Update transaction total
             sales_tx.total_amount_naira = total_amount
+            sales_tx.discount_amount_naira = total_discount
             sales_tx.save()
 
             # Clear cart session
@@ -1969,7 +2193,9 @@ def checkout_and_dispense(request):
             return JsonResponse({
                 'success': True,
                 'transaction_ref': sales_tx.transaction_ref,
-                'total_amount_naira': float(total_amount),
+                'buyer_type': buyer_type,
+                'discount_amount_naira': f'{total_discount:.2f}',
+                'total_amount_naira': f'{total_amount:.2f}',
                 'payment_method': sales_tx.get_payment_method_display(),
                 'patient_info': sales_tx.patient_info,
                 'notes': sales_tx.notes,
@@ -1998,7 +2224,10 @@ def checkout_and_dispense(request):
 @login_required
 def sales_receipt_view(request, transaction_ref):
     """View / print / download a sales receipt."""
-    sales_tx = get_object_or_404(SalesTransaction.objects.prefetch_related('items__medication'), transaction_ref=transaction_ref)
+    sales_tx = get_object_or_404(
+        SalesTransaction.objects.select_related('pharmacist', 'pharmacy').prefetch_related('items__medication'),
+        transaction_ref=transaction_ref,
+    )
     
     if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.GET.get('format') == 'json':
         items_data = [{
@@ -2032,6 +2261,11 @@ def sales_receipt_view(request, transaction_ref):
     return render(request, 'inventory/sales_receipt.html', {
         'transaction': sales_tx,
         'pharmacy': pharmacy,
+        'retail_subtotal_naira': (
+            sales_tx.total_amount_naira + sales_tx.discount_amount_naira
+            if sales_tx.buyer_type == 'WHOLESALE'
+            else sales_tx.total_amount_naira
+        ),
     })
 
 

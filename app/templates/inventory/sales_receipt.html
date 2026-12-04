@@ -1,250 +1,220 @@
 {% extends 'base.html' %}
+{% load static %}
 
-{% block title %}Sales Receipt {{ transaction.transaction_ref }} | PharmaAudit OS{% endblock %}
+{% block title %}Receipt {{ transaction.transaction_ref }} | PharmaAudit OS{% endblock %}
 
 {% block extra_head %}
 <style>
-  /* 80mm Thermal POS Receipt Theme - Emerald #059669 & Dark Slate #0f172a */
-  :root {
-    --emerald: #059669;
-    --emerald-light: #06b47e;
-    --emerald-dark: #047857;
-    --dark-slate: #0f172a;
-    --slate-50: #f8fafc;
-    --slate-100: #f1f5f9;
-    --slate-200: #e2e8f0;
-    --slate-500: #64748b;
-    --slate-600: #475569;
-    --slate-700: #1e293b;
-    --slate-800: #0f172a;
-    --slate-900: #020617;
-    --rose-50: #fef2f3;
-    --rose-100: #fee2e8;
-    --rose-500: #e87979;
+  .receipt-container {
+    width: 80mm;
+    max-width: 300px;
+    margin: 0 auto;
+    padding: 10px;
+    color: #111827;
+    background: #fff;
+    font-family: "JetBrains Mono", "Roboto Mono", monospace;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
   }
 
-  .receipt-container {
-    max-width: 310px;
-    margin: 0 auto;
-    font-family: 'Monospace', 'SF Mono', 'Roboto Mono', monospace;
-    background: #fff;
+  .receipt-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+  }
+
+  .receipt-table th,
+  .receipt-table td {
+    padding: 4px 2px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
   }
 
   @media print {
-    .receipt-container {
-      max-width: initial;
-      margin: 0;
-    }
-    body, .receipt-container {
+    html,
+    body {
+      width: 80mm !important;
+      min-width: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
       background: #fff !important;
     }
-    @page {
-      size: 80mm auto;
-      margin: 2mm 2mm 4mm;
+
+    body * {
+      visibility: hidden !important;
     }
-    .no-print { display: none !important; }
-  }
 
-  ::-webkit-scrollbar { width: 4px; }
-  ::-webkit-scrollbar-thumb { background: var(--slate-300); border-radius: 2px; }
+    #receipt-print,
+    #receipt-print * {
+      visibility: visible !important;
+    }
 
-  .emerald-badge {
-    background: var(--emerald);
-    color: white;
-  }
+    #receipt-print {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 76mm;
+      max-width: 76mm;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      box-shadow: none;
+    }
 
-  .dark-slate {
-    background: var(--dark-slate);
-    color: #fff;
+    .no-print,
+    #sidebarNav,
+    #sidebarBackdrop,
+    #syncPill,
+    #nav-progress-bar,
+    nav,
+    aside,
+    main > div > nav,
+    main > div > footer {
+      display: none !important;
+    }
   }
 </style>
 {% endblock %}
 
 {% block main_content %}
-<div class="receipt-container">
-    <!-- Top Action Bar (hidden when printing) -->
-    <div class="flex items-center justify-between no-print bg-white border-b border-slate-200/80 p-2 sm:p-3 rounded-t-3xl shadow-xs mb-4">
-        <a href="{% url 'fefo_dispense' %}" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition flex items-center space-x-1.5" style="width: 40%">
-            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
-            <span>Back to POS</span>
-        </a>
-        <button onclick="window.print()" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center space-x-1.5" style="width: 35%; justify-self: flex-end">
-            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-            <span>Print Receipt</span>
-        </button>
-    </div>
+<div class="mx-auto">
+  <div class="no-print mx-auto mb-2 flex w-full max-w-[300px] items-center justify-between gap-2">
+    <a href="{% url 'fefo_dispense' %}" class="rounded border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">Back to POS</a>
+    <button type="button" onclick="window.print()" class="rounded bg-emerald-700 px-3 py-1 text-xs font-bold text-white">Print receipt</button>
+  </div>
 
-    <!-- Official Printable Receipt Card -->
-    <div class="bg-white border-2 border-slate-200 rounded-2xl p-4 sm:p-6 shadow-sm space-y-8 min-h-fit print:border-none print:shadow-none print:p-0">
-        
-        <!-- Pharmacy Header with Branch Logo, Address & Regulatory Registration -->
-        <div class="flex flex-col sm:flex-row sm:items-start justify-between border-b-2 border-slate-200 pb-4 gap-3">
-            <div class="flex items-start gap-2 sm:w-20">
-                {% if pharmacy.logo_data %}
-                    <img src="{{ pharmacy.logo_data }}" alt="{{ pharmacy.shop_name }}" class="w-10 h-10 rounded-xl border border-slate-200 bg-white p-0.5 object-contain shrink-0" />
-                {% else %}
-                    <span class="w-8 h-8 rounded-xl bg-emerald-700 text-white font-black text-sm flex items-center justify-center shrink-0 shadow-sm">₦</span>
-                {% endif %}
-                <div class="sm:ml-2 flex-1 min-w-0">
-                    <h1 class="text-sm sm:text-base font-black tracking-tight text-slate-900 line-clamp-1 {{ pharmacy.shop_name|default:"PharmaAudit OS" }}">
-                        {{ pharmacy.shop_name|default:"PharmaAudit OS" }}
-                    </h1>
-                    {% if pharmacy.branch_code %}
-                    <p class="text-[8px] font-mono text-slate-500 font-bold uppercase tracking-wider sm:text-xs">{{ pharmacy.branch_code }}</p>
-                    {% endif %}
-                    <p class="text-[8px] font-mono text-slate-600 mt-0.5 line-clamp-1">{{ pharmacy.address|default:"Licensed Pharmaceutical Operations (Nigeria)" }}</p>
-                    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[8px] font-mono text-slate-500 mt-1">
-                        {% if pharmacy.phone_number %}
-                            <span>T:<strong class="text-slate-700">{{ pharmacy.phone_number }}</strong></span>
-                        {% endif %}
-                        {% if pharmacy.pcn_license_no %}
-                            <span>R:<strong class="text-emerald-600">{{ pharmacy.pcn_license_no }}</strong></span>
-                        {% endif %}
-                        <span class="text-emerald-500">PharmaAudit OS</span>
-                    </div>
-                </div>
-            </div>
-            <div class="sm:text-right sm:w-0">
-                <span class="inline-block px-1.5 py-0.5 rounded-full text-[7px] font-mono font-black bg-emerald-100 text-emerald-900 border border-emerald-300 uppercase">
-                    PAID &amp; DISPENSED
-                </span>
-                <div class="mt-1 text-sm font-black font-mono text-slate-900">{{ transaction.transaction_ref }}</div>
-                <p class="text-[7px] font-mono text-slate-500">{{ transaction.created_at|date:"Y-m-d H:i:s" }}</p>
-            </div>
+  <article id="receipt-print" class="receipt-container border border-slate-200 shadow-sm">
+    <header class="border-b border-dashed border-slate-500 pb-2 text-center">
+      <div class="mb-1 flex items-center justify-center gap-1.5">
+        <img
+          src="{% static 'img/pharmaaudit-logo.svg' %}"
+          alt="PharmaAudit OS logo"
+          class="h-7 w-7 object-contain"
+          onerror="this.hidden=true; this.nextElementSibling.classList.remove('hidden')"
+        />
+        <svg class="hidden h-7 w-7" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path d="M16 2 28 9v14l-12 7L4 23V9l12-7Z" fill="#0f172a" stroke="#059669" stroke-width="2"/>
+          <path d="M9 21v-6m5 6V12m5 9V9m5 12v-8" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span class="text-[12px] font-black tracking-tight">PharmaAudit OS</span>
+      </div>
+      <h1 class="text-[12px] font-black uppercase leading-tight">
+        {% if pharmacy %}{{ pharmacy.shop_name }}{% else %}Pharmacy Branch{% endif %}
+      </h1>
+      {% if pharmacy and pharmacy.address %}
+        <p class="mt-0.5 text-[9px]">{{ pharmacy.address|linebreaksbr }}</p>
+      {% endif %}
+      {% if pharmacy and pharmacy.phone_number %}
+        <p class="text-[9px]">Tel: {{ pharmacy.phone_number }}</p>
+      {% endif %}
+    </header>
+
+    <section class="space-y-0.5 border-b border-dashed border-slate-500 py-2" aria-label="Receipt details">
+      <div class="flex justify-between gap-2">
+        <span>Receipt</span><strong class="text-right">{{ transaction.transaction_ref }}</strong>
+      </div>
+      <div class="flex justify-between gap-2">
+        <span>Date / Time</span><strong>{{ transaction.created_at|date:"Y-m-d H:i" }}</strong>
+      </div>
+      <div class="flex justify-between gap-2">
+        <span>Sold by</span>
+        <strong class="text-right">
+          {% if transaction.pharmacist %}
+            {% with cashier_name=transaction.pharmacist.get_full_name %}
+              {{ cashier_name|default:transaction.pharmacist.email }}
+            {% endwith %}
+          {% else %}System{% endif %}
+        </strong>
+      </div>
+      {% if transaction.pharmacist and transaction.pharmacist.pha_user_id %}
+        <div class="flex justify-between gap-2">
+          <span>Cashier ID</span><strong>{{ transaction.pharmacist.pha_user_id }}</strong>
         </div>
+      {% endif %}
+      <div class="flex justify-between gap-2">
+        <span>Payment</span><strong>{{ transaction.get_payment_method_display }}</strong>
+      </div>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <span>Buyer type</span>
+        <strong class="border border-slate-700 px-1.5 py-0.5 text-[9px]">{{ transaction.buyer_type }}</strong>
+      </div>
+    </section>
 
-        <!-- Anti-Counterfeit, Anti-Smuggling & Drug Abuse Assurance Banner -->
-        <div class="p-2 rounded-xl bg-emerald-50/90 border border-emerald-300 mb-2">
-            <div class="w-5 h-5 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 mt-0.5">
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                </svg>
-            </div>
-            <p class="text-[8px] font-black uppercase tracking-wider text-emerald-900">Verified Pure Source & Anti-Smuggling / Anti-Abuse Assurance</p>
-            <p class="text-[7px] text-emerald-950 leading-relaxed">{{ pharmacy.authenticity_statement|default:"All medications dispensed at this facility are procured strictly from licensed, NAFDAC-approved manufacturers and accredited wholesale distributors. Zero tolerance against smuggled, counterfeit, or abused drugs." }}</p>
+    <table class="receipt-table text-[9px]">
+      <colgroup>
+        <col style="width: 36%">
+        <col style="width: 27%">
+        <col style="width: 15%">
+        <col style="width: 22%">
+      </colgroup>
+      <thead class="border-b border-slate-700 text-left font-black uppercase">
+        <tr>
+          <th>Item</th>
+          <th>Qty × Rate</th>
+          <th class="text-right">Disc.</th>
+          <th class="text-right">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in transaction.items.all %}
+          <tr class="border-b border-dotted border-slate-300">
+            <td>
+              <strong class="block">
+                {% if item.medication %}{{ item.medication.name }}{% else %}Unknown item{% endif %}
+              </strong>
+              <span class="block text-[8px]">
+                {% if item.medication %}{{ item.medication.sku }}{% endif %}
+                {% if item.get_pack_tier_display %} · {{ item.get_pack_tier_display }}{% endif %}
+              </span>
+            </td>
+            <td>
+              {{ item.pack_quantity }} × ₦{{ item.pack_price_naira|default:item.unit_price_naira|floatformat:2 }}
+              <span class="block text-[8px]">({{ item.quantity_sold }} units)</span>
+            </td>
+            <td class="text-right">
+              {% if transaction.buyer_type == 'WHOLESALE' %}
+                ₦{{ item.discount_amount_naira|floatformat:2 }}
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-right font-black">₦{{ item.subtotal_naira|floatformat:2 }}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="4" class="py-2 text-center">No items recorded</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <section class="space-y-1 border-t border-dashed border-slate-500 pt-2 text-[10px]" aria-label="Receipt totals">
+      <div class="flex justify-between gap-2">
+        <span>Retail subtotal</span><strong>₦{{ retail_subtotal_naira|floatformat:2 }}</strong>
+      </div>
+      {% if transaction.buyer_type == 'WHOLESALE' %}
+        <div class="flex justify-between gap-2">
+          <span>Wholesale discount saved</span><strong>- ₦{{ transaction.discount_amount_naira|floatformat:2 }}</strong>
         </div>
+      {% endif %}
+      <div class="flex justify-between gap-2 border-t border-slate-700 pt-1 text-[12px] font-black">
+        <span>Grand total</span><span>₦{{ transaction.total_amount_naira|floatformat:2 }}</span>
+      </div>
+      <div class="flex justify-between gap-2 pt-1">
+        <span>Paid via</span><strong>{{ transaction.get_payment_method_display }}</strong>
+      </div>
+    </section>
 
-        <!-- Transaction Meta Info Grid -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 bg-slate-50 rounded-xl border border-slate-200 text-[7px] font-bold">
-            <div>
-                <span class="text-slate-400 uppercase tracking-wider">Patient/Buyer:</span>
-                <p class="font-black text-slate-900 mt-0.5 line-clamp-1">{{ transaction.patient_info|default:"Walk-in Patient" }}</p>
-            </div>
-            <div>
-                <span class="text-slate-400 uppercase tracking-wider">Payment:</span>
-                <p class="font-black text-emerald-600 mt-0.5 text-line-clamp-1">{{ transaction.get_payment_method_display }}</p>
-            </div>
-            <div>
-                <span class="text-slate-400 uppercase tracking-wider">Pharmacist:</span>
-                <p class="font-bold text-slate-900 mt-0.5 line-clamp-1">
-                    {% if transaction.pharmacist %}{{ transaction.pharmacist.get_full_name|default:transaction.pharmacist.email }}{% else %}System{% endif %}
-                </p>
-                {% if transaction.pharmacist and transaction.pharmacist.license_number %}
-                <p class="text-[7px] font-mono text-slate-500">PCN: {{ transaction.pharmacist.license_number }}</p>
-                {% endif %}
-            </div>
-            <div>
-                <span class="text-slate-400 uppercase tracking-wider">Currency:</span>
-                <p class="font-mono font-black text-slate-900 mt-0.5 text-line-clamp-1">NGN (₦)</p>
-            </div>
-        </div>
-
-        {% if transaction.notes %}
-        <div class="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs">
-            <span class="text-slate-500 uppercase text-[10px] font-black">Clinical / Counseling Notes:</span>
-            <p class="text-slate-800 mt-0.5 font-bold">{{ transaction.notes }}</p>
-        </div>
-        {% endif %}
-
-        <!-- Line Items Table (80mm optimized) -->
-        <div class="overflow-x-auto rounded-xl border-2 border-slate-200 min-h-fit">
-            <table class="w-full text-left min-w-full">
-                <thead class="bg-slate-100 text-slate-700 font-black uppercase tracking-wider text-[7px] border-b border-slate-200">
-                    <tr>
-                        <th class="px-2 py-2.5 text-center w-12">#</th>
-                        <th class="px-2 py-2.5 text-center w-40">Medication &amp; SKU</th>
-                        <th class="px-2 py-2.5 text-center w-16">Qty</th>
-                        <th class="px-2 py-2.5 text-right w-24">Unit (₦)</th>
-                        <th class="px-2 py-2.5 text-right w-24">Subtotal (₦)</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100 text-slate-800 font-bold text-[7px]">
-                    {% for item in transaction.items.all %}
-                    <tr class="hover:bg-slate-50/30">
-                        <td class="px-2 py-2 text-center font-mono font-bold text-slate-400">{{ forloop.counter }}</td>
-                        <td class="px-2 py-2">
-                            <p class="font-black text-slate-900 line-clamp-2">{{ item.medication.name }}</p>
-                            <p class="text-[7px] text-slate-500 font-mono">{{ item.medication.sku }} • {{ item.get_pack_tier_display }} Tier</p>
-                        </td>
-                        <td class="px-2 py-2 text-center font-mono font-black text-emerald-600">
-                            {{ item.pack_quantity }} {{ item.get_pack_tier_display|lower }(s)}
-                            <span class="block text-[6px] text-slate-400">({{ item.quantity_sold }} {{ item.medication.unit }})</span>
-                        </td>
-                        <td class="px-2 py-2 text-right font-mono font-bold text-slate-700">
-                            ₦{% if item.pack_price_naira %}{{ item.pack_price_naira|floatformat:2 }}{% else %}{{ item.unit_price_naira|floatformat:2 }}{% endif %}
-                        </td>
-                        <td class="px-2 py-2 text-right font-mono font-black text-slate-900">
-                            ₦{{ item.subtotal_naira|floatformat:2 }}
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-                <tfoot class="bg-slate-100 border-t border-slate-200 font-black text-[8px]">
-                    <tr>
-                        <td colspan="4" class="px-2 py-2.5 text-right uppercase text-slate-600">Grand Total:</td>
-                        <td class="px-2 py-2.5 text-right font-mono text-xl font-black text-slate-900">
-                            ₦{{ transaction.total_amount_naira|floatformat:2 }}
-                        </td>
-                    </tr>
-                </tfoot>
-            </table>
-        </div>
-
-        {% if transaction.prescriber_name or transaction.prescriber_reg_no or transaction.patient_id_or_phone %}
-        <div class="p-1.5 bg-rose-50/70 rounded-xl border border-rose-200 text-[7px] space-y-0.5">
-            <p class="font-black uppercase tracking-wider text-rose-700">PCN Prescription &amp; Controlled Drug Verification</p>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-0.5 text-[7px] font-semibold text-slate-700">
-                <div><span class="text-slate-400">Patient ID/Phone:</span> {{ transaction.patient_id_or_phone|default:"—" }}</div>
-                <div><span class="text-slate-400">Prescriber:</span> {{ transaction.prescriber_name|default:"—" }} ({{ transaction.prescriber_reg_no|default:"—" }})</div>
-                <div><span class="text-slate-400">Facility:</span> {{ transaction.health_facility|default:"—" }}</div>
-            </div>
-        </div>
-        {% endif %}
-
-        <!-- Dual Retail Accountability Signature Blocks (Dispensing Pharmacist & Buyer / Patient) -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[7px]">
-            <div class="p-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60">
-                <p class="font-black uppercase tracking-wider text-slate-500">Pharmacist</p>
-                <div class="h-6 border-b border-slate-400 mt-1"></div>
-                <div class="mt-0.5 text-sm font-bold text-slate-600">{{ transaction.pharmacist.get_full_name|default:transaction.pharmacist.email if transaction.pharmacist else "System" }}</div>
-                <div class="text-[6px] text-slate-500">{{ transaction.pharmacist.pha_user_id if transaction.pharmacist else "Sign & Stamp" }}</div>
-            </div>
-
-            <div class="p-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60">
-                <p class="font-black uppercase tracking-wider text-slate-500">Buyer/Receiver</p>
-                <div class="h-6 border-b border-slate-400 mt-1"></div>
-                <div class="mt-0.5 text-sm font-bold text-slate-600">{{ transaction.patient_info|default:"Customer / Receiver Name" }}</div>
-                <div class="text-[6px] text-slate-500">Signature &amp; Date</div>
-            </div>
-        </div>
-
-        <!-- Footer / Certification -->
-        <div class="pt-1 border-t border-slate-200 text-center text-[6px] font-bold text-slate-500">
-            <p class="text-slate-600">Thank you for choosing {{ pharmacy.shop_name|default:"us" }}. Store medications in a cool, dry place out of reach of children.</p>
-            <p class="font-mono text-[6px] text-slate-400">Audit: SHA-256 Verified in StockAuditLedger • Ref: {{ transaction.transaction_ref }}</p>
-        </div>
-
-        <!-- Bottom Dark Slate Branding Band -->
-        <div class="pt-1 border-t border-2 border-dark-slate text-emerald-500 bg-dark-slate py-1.5">
-            <div class="flex items-center justify-between gap-2 text-[7px]">
-                <div class="flex items-center gap-2">
-                    <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6-8l-2 2m-6 2l2-2m7.513 4.168a7.962 7.962 0 01-1.063 .416l-.697 1.3c-.187.357-.51.653-.878.855a8.052 8.052 0 01-1.155 .368l-.696 -1.3a7.956 7.956 0 01-.416-1.063l1.3-.697c.357-.187.653-.51.855-.878a8.054 8.054 0 01.368-1.155l1.3.697c.187.357.51.653.855.878z"/></svg>
-                    <span>PHARMAAUDIT OS</span>
-                </div>
-                <div>
-                    <p class="font-black text-white">Precision Pharmacy Inventory &amp; Compliance</p>
-                </div>
-            </div>
-        </div>
+    <footer class="mt-2 border-t border-dashed border-slate-500 pt-2 text-center text-[8px]">
+      {% if pharmacy and pharmacy.pcn_license_no %}
+        <p class="font-bold">PCN License: {{ pharmacy.pcn_license_no }}</p>
+      {% endif %}
+      <p>PCN prescription verification and controlled-drug records are maintained where required.</p>
+      <p class="mt-1">Thank you for shopping with {{ pharmacy.shop_name|default:"PharmaAudit OS" }}.</p>
+      <p class="mt-1 font-bold">Powered by PharmaAudit OS · {{ transaction.transaction_ref }}</p>
+    </footer>
+  </article>
 </div>
 {% endblock %}

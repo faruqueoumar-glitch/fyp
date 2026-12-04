@@ -4,6 +4,7 @@ import secrets
 import uuid
 from django.contrib.auth.models import AbstractUser, BaseUserManager, Group
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from .tenancy import get_current_pharmacy_id, pharmacy_context
@@ -503,11 +504,12 @@ class Medication(PharmacyOwnedModel):
         help_text="PCN / NAFDAC regulatory dispensing classification"
     )
     unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=100.00, help_text="Unit purchase price in Nigerian Naira")
+    carton_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Purchase price per carton in Nigerian Naira (₦)")
     selling_price_per_unit = models.DecimalField(max_digits=10, decimal_places=2, default=200.00, help_text="End-user selling price per single unit (₦)")
     units_per_sachet = models.PositiveIntegerField(default=10, help_text="Number of base units in 1 sachet / blister pack")
     sachet_selling_price = models.DecimalField(max_digits=10, decimal_places=2, default=1800.00, help_text="Selling price per sachet / pack (₦)")
     units_per_carton = models.PositiveIntegerField(default=100, help_text="Number of base units in 1 carton / wholesale box")
-    carton_selling_price = models.DecimalField(max_digits=10, decimal_places=2, default=16000.00, help_text="Discounted wholesale selling price per carton (₦)")
+    carton_selling_price = models.DecimalField(max_digits=10, decimal_places=2, default=16000.00, help_text="Retail / end-user selling price per carton (₦)")
 
     # FR7: Wholesale Pricing Fields - alongside existing retail fields
     wholesale_unit_price_naira = models.DecimalField(
@@ -521,6 +523,11 @@ class Medication(PharmacyOwnedModel):
     wholesale_carton_price_naira = models.DecimalField(
         max_digits=10, decimal_places=2, default=0.00,
         help_text="Wholesale price per carton / box (₦). Default 0 means fallback to retail price."
+    )
+    wholesale_discount_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0.00,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="Wholesale discount from retail prices, as a percentage."
     )
 
     # FR3: Economic Order Quantity (EOQ) Parameters
@@ -799,6 +806,7 @@ class SalesTransaction(PharmacyOwnedModel):
     transaction_ref = models.CharField(max_length=50, editable=False)
     pharmacist = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True)
     total_amount_naira = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    discount_amount_naira = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     payment_method = models.CharField(max_length=20, choices=PAYMENT_METHODS, default='CASH')
     buyer_type = models.CharField(max_length=20, choices=[('RETAIL', 'Retail / End User'), ('WHOLESALE', 'Wholesale / Reseller')], default='RETAIL')
     
@@ -842,6 +850,11 @@ class SalesTransactionItem(PharmacyOwnedModel):
     """Individual medication items in a sales transaction."""
     sales_transaction = models.ForeignKey(SalesTransaction, on_delete=models.CASCADE, related_name='items')
     medication = models.ForeignKey(Medication, on_delete=models.SET_NULL, null=True)
+    buyer_type = models.CharField(
+        max_length=20,
+        choices=[('RETAIL', 'Retail / End User'), ('WHOLESALE', 'Wholesale / Reseller')],
+        default='RETAIL',
+    )
     PACK_TIERS = (
         ('UNIT', 'Unit'),
         ('SACHET', 'Sachet'),
@@ -854,6 +867,7 @@ class SalesTransactionItem(PharmacyOwnedModel):
         max_digits=10, decimal_places=2, default=0.00,
         help_text="Retail unit price for savings calculation (₦). Kept for wholesale vs retail delta."
     )
+    discount_amount_naira = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     quantity_sold = models.PositiveIntegerField(help_text="Total base units deducted from inventory")
     unit_price_naira = models.DecimalField(max_digits=10, decimal_places=2)
     subtotal_naira = models.DecimalField(max_digits=12, decimal_places=2)
@@ -863,7 +877,7 @@ class SalesTransactionItem(PharmacyOwnedModel):
         ordering = ['-sales_transaction__created_at', 'medication__name']
 
     def save(self, *args, **kwargs):
-        if self.pack_price_naira and float(self.pack_price_naira) > 0 and self.pack_quantity:
+        if self.pack_price_naira > 0 and self.pack_quantity:
             self.subtotal_naira = self.pack_quantity * self.pack_price_naira
         else:
             self.subtotal_naira = self.quantity_sold * self.unit_price_naira

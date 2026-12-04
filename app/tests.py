@@ -1,6 +1,8 @@
 import json
 import math
+from decimal import Decimal
 from datetime import timedelta
+from django.core.cache import cache
 from django.test import TestCase, Client, RequestFactory
 from django.urls import reverse
 from django.contrib.auth import get_user_model
@@ -10,10 +12,10 @@ from django.utils import timezone
 
 from app.models import (
     PharmacySection, Medication, MedicationBatch, StockAuditLedger,
-    Supplier, PurchaseOrder, Pharmacy
+    Supplier, PurchaseOrder, Pharmacy, SalesTransaction, SalesTransactionItem
 )
 from app.tenancy import pharmacy_context, without_pharmacy_context
-from app.views import calculate_abc_classification
+from app.views import calculate_abc_classification, _resolve_tier_pricing
 
 User = get_user_model()
 
@@ -373,3 +375,345 @@ class LoginViewTests(TestCase):
         response = self.client.post("/login/", {"identifier": "suspended@hospital.org", "password": "Password123!"})
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Your pharmacy branch is currently suspended. Contact Platform Support.")
+
+
+class MedicationPricingIntakeTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Pricing Test Pharmacy',
+            email='pricing@example.org',
+            address='Test address',
+            activation_status='ACTIVE',
+        )
+        cache.delete(f'active_pharmacy_obj_{self.pharmacy.pk}')
+        self.tenant_context = pharmacy_context(self.pharmacy.pk)
+        self.tenant_context.__enter__()
+        self.addCleanup(self.tenant_context.__exit__, None, None, None)
+        self.user = User.objects.create_user(
+            email='pricing-admin@example.org',
+            password='Password123!',
+            role='ADMIN',
+        )
+        self.client.force_login(self.user)
+        self.medication = Medication.objects.create(
+            name='Pricing Test Medicine',
+            sku='PRICE-001',
+            unit='Capsules',
+            unit_cost=Decimal('10.00'),
+            carton_cost=Decimal('900.00'),
+            selling_price_per_unit=Decimal('20.00'),
+            carton_selling_price=Decimal('2000.00'),
+        )
+
+    def test_pricing_controls_render_in_both_intake_forms(self):
+        registration_response = self.client.get('/medications/add/')
+        receipt_response = self.client.get('/inventory/receive/')
+
+        self.assertContains(registration_response, 'Retail / End-user prices')
+        self.assertContains(registration_response, 'Wholesale Discount (%)')
+        self.assertContains(registration_response, 'setupWholesalePricing')
+        self.assertContains(receipt_response, 'Cost prices (₦)')
+        self.assertContains(receipt_response, 'Retail / End-user prices (₦)')
+        self.assertContains(receipt_response, 'item_wholesale_discount_percent[]')
+        self.assertContains(receipt_response, 'setupReceiptWholesalePricing')
+
+    def test_registration_saves_all_pricing_tiers_and_audit(self):
+        response = self.client.post('/medications/add/', {
+            'name': 'New Pricing Medicine',
+            'sku': 'PRICE-NEW',
+            'unit': 'Capsules',
+            'unit_cost': '12.34',
+            'carton_cost': '1234.56',
+            'selling_price_per_unit': '25.00',
+            'carton_selling_price': '2500.00',
+            'wholesale_unit_price_naira': '20.00',
+            'wholesale_carton_price_naira': '2000.00',
+            'wholesale_discount_percent': '20.00',
+            'wholesale_sachet_price_naira': '0.00',
+            'units_per_sachet': '10',
+            'sachet_selling_price': '1800.00',
+            'units_per_carton': '100',
+            'annual_demand': '3600',
+            'ordering_cost': '500.00',
+            'holding_cost': '20.00',
+            'daily_consumption': '10',
+            'lead_time_days': '7',
+            'safety_stock': '50',
+            'max_level': '500',
+            'drug_schedule': 'OTC',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context['form'].errors, response.context['form'].errors)
+        medication = Medication.objects.get(sku='PRICE-NEW')
+        self.assertEqual(medication.unit_cost, Decimal('12.34'))
+        self.assertEqual(medication.carton_cost, Decimal('1234.56'))
+        self.assertEqual(medication.selling_price_per_unit, Decimal('25.00'))
+        self.assertEqual(medication.carton_selling_price, Decimal('2500.00'))
+        self.assertEqual(medication.wholesale_unit_price_naira, Decimal('20.00'))
+        self.assertEqual(medication.wholesale_carton_price_naira, Decimal('2000.00'))
+        self.assertEqual(medication.wholesale_discount_percent, Decimal('20.00'))
+        self.assertTrue(StockAuditLedger.objects.filter(
+            action_type='CONFIG_CHANGE',
+            affected_entity='Medication',
+            entity_pk=str(medication.pk),
+        ).exists())
+
+    def _receipt_payload(self, discount='50'):
+        today = timezone.now().date()
+        return {
+            'multi_purchase_mode': '1',
+            'item_medication_id[]': [str(self.medication.pk)],
+            'item_batch_number[]': ['PRICE-BATCH-01'],
+            'item_expiry_date[]': [(today + timedelta(days=365)).isoformat()],
+            'item_packs[]': ['12'],
+            'item_cost[]': ['12.34'],
+            'item_carton_cost[]': ['1000.00'],
+            'item_sale_price[]': ['20.00'],
+            'item_carton_sale_price[]': ['2000.00'],
+            'item_wholesale_unit_price[]': ['10.00'],
+            'item_wholesale_carton_price[]': ['1000.00'],
+            'item_wholesale_discount_percent[]': [discount],
+        }
+
+    def test_receipt_updates_medication_batch_prices_and_audits(self):
+        response = self.client.post('/inventory/receive/', self._receipt_payload())
+
+        self.assertEqual(response.status_code, 302)
+        self.medication.refresh_from_db()
+        batch = MedicationBatch.objects.get(batch_number='PRICE-BATCH-01')
+        self.assertEqual(self.medication.unit_cost, Decimal('12.34'))
+        self.assertEqual(self.medication.carton_cost, Decimal('1000.00'))
+        self.assertEqual(self.medication.selling_price_per_unit, Decimal('20.00'))
+        self.assertEqual(self.medication.carton_selling_price, Decimal('2000.00'))
+        self.assertEqual(self.medication.wholesale_unit_price_naira, Decimal('10.00'))
+        self.assertEqual(self.medication.wholesale_carton_price_naira, Decimal('1000.00'))
+        self.assertEqual(self.medication.wholesale_discount_percent, Decimal('50.00'))
+        self.assertEqual(batch.wholesale_unit_price_naira, Decimal('10.00'))
+        self.assertEqual(batch.wholesale_carton_price_naira, Decimal('1000.00'))
+        self.assertTrue(StockAuditLedger.objects.filter(
+            action_type='CONFIG_CHANGE',
+            affected_entity='Medication',
+            entity_pk=str(self.medication.pk),
+        ).exists())
+        self.assertTrue(StockAuditLedger.objects.filter(
+            action_type='STOCK_RECEIPT',
+            affected_entity='MedicationBatch',
+            entity_pk=str(batch.pk),
+        ).exists())
+
+    def test_receipt_rejects_invalid_wholesale_discount(self):
+        response = self.client.post('/inventory/receive/', self._receipt_payload(discount='101'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(MedicationBatch.objects.filter(batch_number='PRICE-BATCH-01').exists())
+        self.medication.refresh_from_db()
+        self.assertEqual(self.medication.unit_cost, Decimal('10.00'))
+
+
+class DispensingBuyerPricingTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Dispensing Test Pharmacy',
+            email='dispensing@example.org',
+            address='Test address',
+            activation_status='ACTIVE',
+        )
+        cache.delete(f'active_pharmacy_obj_{self.pharmacy.pk}')
+        self.tenant_context = pharmacy_context(self.pharmacy.pk)
+        self.tenant_context.__enter__()
+        self.addCleanup(self.tenant_context.__exit__, None, None, None)
+        self.user = User.objects.create_user(
+            email='dispensing-admin@example.org',
+            password='Password123!',
+            role='ADMIN',
+        )
+        self.client.force_login(self.user)
+        self.medication = Medication.objects.create(
+            name='Wholesale Test Medicine',
+            sku='WHOLESALE-001',
+            unit='Capsules',
+            selling_price_per_unit=Decimal('20.00'),
+            carton_selling_price=Decimal('2000.00'),
+            wholesale_discount_percent=Decimal('25.00'),
+        )
+        today = timezone.now().date()
+        self.first_batch = MedicationBatch.objects.create(
+            medication=self.medication,
+            batch_number='FEFO-FIRST',
+            initial_quantity=2,
+            quantity=2,
+            manufacture_date=today - timedelta(days=30),
+            expiry_date=today + timedelta(days=30),
+        )
+        self.second_batch = MedicationBatch.objects.create(
+            medication=self.medication,
+            batch_number='FEFO-SECOND',
+            initial_quantity=10,
+            quantity=10,
+            manufacture_date=today - timedelta(days=20),
+            expiry_date=today + timedelta(days=60),
+        )
+
+    def _post_json(self, url, data):
+        return self.client.post(
+            url,
+            data=json.dumps(data),
+            content_type='application/json',
+        )
+
+    def test_wholesale_tier_pricing_uses_explicit_price_or_decimal_discount(self):
+        unit_pricing = _resolve_tier_pricing(self.medication, 'UNIT', 'WHOLESALE')
+        carton_pricing = _resolve_tier_pricing(self.medication, 'CARTON', 'WHOLESALE')
+        self.assertEqual(unit_pricing[3], Decimal('15.00'))
+        self.assertEqual(carton_pricing[3], Decimal('1500.00'))
+        self.medication.wholesale_unit_price_naira = Decimal('13.50')
+        self.assertEqual(
+            _resolve_tier_pricing(self.medication, 'UNIT', 'WHOLESALE')[3],
+            Decimal('13.50'),
+        )
+
+    def test_buyer_toggle_persists_and_reprices_cart(self):
+        add_response = self._post_json('/dispense/cart/add/', {
+            'medication_id': self.medication.pk,
+            'quantity': 3,
+            'pack_tier': 'UNIT',
+            'buyer_type': 'RETAIL',
+        })
+        self.assertEqual(add_response.status_code, 200)
+
+        switch_response = self._post_json('/dispense/cart/buyer-type/', {
+            'buyer_type': 'WHOLESALE',
+        })
+        self.assertEqual(switch_response.status_code, 200)
+        contents = self.client.get('/dispense/cart/contents/').json()
+
+        self.assertEqual(contents['buyer_type'], 'WHOLESALE')
+        self.assertEqual(self.client.session['buyer_type'], 'WHOLESALE')
+        self.assertEqual(contents['items'][0]['retail_pack_price'], '20.00')
+        self.assertEqual(contents['items'][0]['pack_price'], '15.00')
+        self.assertEqual(contents['items'][0]['discount_saved'], '15.00')
+        self.assertEqual(contents['total_naira'], '45.00')
+        self.assertEqual(contents['retail_total_naira'], '60.00')
+        self.assertEqual(contents['discount_saved_naira'], '15.00')
+        update_response = self._post_json('/dispense/cart/update/', {
+            'cart_key': f'{self.medication.pk}:UNIT',
+            'quantity': 2,
+        })
+        self.assertEqual(update_response.status_code, 200)
+        updated_contents = self.client.get('/dispense/cart/contents/').json()
+        self.assertEqual(updated_contents['buyer_type'], 'WHOLESALE')
+        self.assertEqual(updated_contents['items'][0]['pack_price'], '15.00')
+        self.assertEqual(updated_contents['discount_saved_naira'], '10.00')
+        dispensing_page = self.client.get('/dispense/')
+        self.assertContains(dispensing_page, 'value="RETAIL"')
+        self.assertContains(dispensing_page, 'value="WHOLESALE"')
+        self.assertContains(dispensing_page, 'Wholesale Discount Saved (₦)')
+
+    def test_checkout_records_buyer_discount_and_fefo_batches(self):
+        self._post_json('/dispense/cart/add/', {
+            'medication_id': self.medication.pk,
+            'quantity': 3,
+            'pack_tier': 'UNIT',
+            'buyer_type': 'WHOLESALE',
+        })
+        response = self._post_json('/dispense/checkout/', {
+            'patient_info': 'Wholesale Buyer',
+            'payment_method': 'CASH',
+            'buyer_type': 'WHOLESALE',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['total_amount_naira'], '45.00')
+        self.assertEqual(response.json()['discount_amount_naira'], '15.00')
+        sales_transaction = SalesTransaction.objects.get(
+            transaction_ref=response.json()['transaction_ref']
+        )
+        item = SalesTransactionItem.objects.get(sales_transaction=sales_transaction)
+        self.assertEqual(sales_transaction.buyer_type, 'WHOLESALE')
+        self.assertEqual(item.buyer_type, 'WHOLESALE')
+        self.assertEqual(sales_transaction.discount_amount_naira, Decimal('15.00'))
+        self.assertEqual(item.retail_unit_price_naira, Decimal('20.00'))
+        self.assertEqual(item.discount_amount_naira, Decimal('15.00'))
+        self.assertEqual(item.subtotal_naira, Decimal('45.00'))
+        self.first_batch.refresh_from_db()
+        self.second_batch.refresh_from_db()
+        self.assertEqual(self.first_batch.quantity, 0)
+        self.assertEqual(self.second_batch.quantity, 9)
+
+        audit = StockAuditLedger.objects.get(
+            action_type='DISPENSE_FEFO',
+            affected_entity='Medication',
+            entity_pk=str(self.medication.pk),
+        )
+        audit_after = json.loads(audit.after_data)
+        self.assertEqual(audit_after['buyer_type'], 'WHOLESALE')
+        self.assertEqual(audit_after['discount_amount_naira'], '15.00')
+
+
+class SalesReceiptRenderingTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Mall Plaza Pharmacy',
+            email='mall-plaza@example.org',
+            address='12 Market Road, Lagos',
+            phone_number='08012345678',
+            pcn_license_no='PCN-12345',
+            activation_status='ACTIVE',
+        )
+        cache.delete(f'active_pharmacy_obj_{self.pharmacy.pk}')
+        self.tenant_context = pharmacy_context(self.pharmacy.pk)
+        self.tenant_context.__enter__()
+        self.addCleanup(self.tenant_context.__exit__, None, None, None)
+
+        self.cashier = User.objects.create_user(
+            email='cashier@example.org',
+            password='Password123!',
+            role='PHARMACIST',
+            first_name='Ada',
+            last_name='Nwosu',
+            pha_user_id='PHA-CASH-001',
+        )
+        self.client.force_login(self.cashier)
+        self.medication = Medication.objects.create(
+            name='Receipt Test Medicine',
+            sku='RECEIPT-001',
+            unit='Tablets',
+            selling_price_per_unit=Decimal('50.00'),
+        )
+        self.transaction = SalesTransaction.objects.create(
+            transaction_ref='TEST-RECEIPT-001',
+            pharmacist=self.cashier,
+            total_amount_naira=Decimal('90.00'),
+            discount_amount_naira=Decimal('10.00'),
+            payment_method='POS_CARD',
+            buyer_type='WHOLESALE',
+        )
+        SalesTransactionItem.objects.create(
+            sales_transaction=self.transaction,
+            medication=self.medication,
+            buyer_type='WHOLESALE',
+            pack_tier='UNIT',
+            pack_quantity=2,
+            pack_price_naira=Decimal('45.00'),
+            retail_unit_price_naira=Decimal('50.00'),
+            discount_amount_naira=Decimal('10.00'),
+            quantity_sold=2,
+            unit_price_naira=Decimal('45.00'),
+            subtotal_naira=Decimal('90.00'),
+        )
+
+    def test_wholesale_receipt_renders_branch_cashier_payment_and_savings(self):
+        response = self.client.get('/dispense/receipt/TEST-RECEIPT-001/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'PharmaAudit OS')
+        self.assertContains(response, 'Mall Plaza Pharmacy')
+        self.assertContains(response, '12 Market Road, Lagos')
+        self.assertContains(response, 'Ada Nwosu')
+        self.assertContains(response, 'PHA-CASH-001')
+        self.assertContains(response, 'POS / Debit Card')
+        self.assertContains(response, 'WHOLESALE')
+        self.assertContains(response, 'Wholesale discount saved')
+        self.assertContains(response, '₦10.00')
+        self.assertContains(response, '₦100.00')

@@ -61,6 +61,7 @@ urlpatterns = [
     # FEFO Dispense & Point of Sale (POS) Cart System
     path('dispense/', views.fefo_dispense_view, name='fefo_dispense'),
     path('dispense/cart/add/', views.cart_add_item, name='cart_add_item'),
+    path('dispense/cart/buyer-type/', views.cart_set_buyer_type, name='cart_set_buyer_type'),
     path('dispense/cart/update/', views.cart_update_item, name='cart_update_item'),
     path('dispense/cart/remove/', views.cart_remove_item, name='cart_remove_item'),
     path('dispense/cart/contents/', views.cart_get_contents, name='cart_get_contents'),

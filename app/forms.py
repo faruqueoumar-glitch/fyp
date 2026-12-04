@@ -158,11 +158,12 @@ class MedicationForm(forms.ModelForm):
         self.fields['section'].queryset = sec_qs
         self.fields['supplier'].required = False
         self.fields['section'].required = False
+        self.fields['wholesale_sachet_price_naira'].required = False
 
     class Meta:
         model = Medication
         fields = [
-            'name', 'sku', 'section', 'supplier', 'unit', 'unit_cost', 'selling_price_per_unit', 'wholesale_unit_price_naira', 'wholesale_sachet_price_naira', 'wholesale_carton_price_naira', 'units_per_sachet', 'sachet_selling_price', 'units_per_carton', 'carton_selling_price',
+            'name', 'sku', 'section', 'supplier', 'unit', 'unit_cost', 'carton_cost', 'selling_price_per_unit', 'carton_selling_price', 'wholesale_unit_price_naira', 'wholesale_carton_price_naira', 'wholesale_discount_percent', 'wholesale_sachet_price_naira', 'units_per_sachet', 'sachet_selling_price', 'units_per_carton',
             'annual_demand', 'ordering_cost', 'holding_cost',
             'daily_consumption', 'lead_time_days', 'safety_stock', 'max_level'
         ]
@@ -172,9 +173,11 @@ class MedicationForm(forms.ModelForm):
             'section': forms.Select(attrs={'class': SELECT_CLASS}),
             'supplier': forms.Select(attrs={'class': SELECT_CLASS}),
             'unit_cost': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '100.00', 'min': '10'}),
+            'carton_cost': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'wholesale_unit_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'wholesale_sachet_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'wholesale_carton_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_discount_percent': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0', 'max': '100'}),
             'units_per_sachet': forms.NumberInput(attrs={'class': INPUT_CLASS, 'min': '1', 'placeholder': '10'}),
             'sachet_selling_price': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '1800.00'}),
             'units_per_carton': forms.NumberInput(attrs={'class': INPUT_CLASS, 'min': '1', 'placeholder': '100'}),
@@ -190,16 +193,32 @@ class MedicationForm(forms.ModelForm):
         }
         help_texts = {
             'selling_price_per_unit': 'Price in Nigerian Naira (₦). Standard prices: ₦50, ₦100, ₦200, ₦500, etc.',
-            'wholesale_unit_price_naira': 'Wholesale unit price (₦). Default 0 means fallback to retail price. +10% auto-suggestion when cost price is typed.',
+            'carton_selling_price': 'Retail / end-user selling price per carton (₦).',
+            'wholesale_unit_price_naira': 'Wholesale unit selling price (₦). Default 0 means fallback to retail price.',
             'wholesale_sachet_price_naira': 'Wholesale sachet price (₦). Default 0 means fallback to retail price.',
-            'wholesale_carton_price_naira': 'Wholesale carton price (₦). Default 0 means fallback to retail price.'
+            'wholesale_carton_price_naira': 'Wholesale carton selling price (₦). Default 0 means fallback to retail price.',
+            'wholesale_discount_percent': 'Discount from retail price used to calculate wholesale unit and carton prices.'
         }
 
 
 class GoodsReceiptForm(forms.ModelForm):
+    unit_cost = forms.DecimalField(required=False, min_value=0, max_digits=10, decimal_places=2)
+    carton_cost = forms.DecimalField(required=False, min_value=0, max_digits=10, decimal_places=2)
+    selling_price_per_unit = forms.DecimalField(required=False, min_value=0, max_digits=10, decimal_places=2)
+    carton_selling_price = forms.DecimalField(required=False, min_value=0, max_digits=10, decimal_places=2)
+    wholesale_discount_percent = forms.DecimalField(
+        required=False, min_value=0, max_value=100, max_digits=5, decimal_places=2
+    )
+
     class Meta:
         model = MedicationBatch
-        fields = ['medication', 'supplier', 'batch_number', 'initial_quantity', 'manufacture_date', 'expiry_date', 'wholesale_unit_price_naira', 'wholesale_sachet_price_naira', 'wholesale_carton_price_naira']
+        fields = [
+            'medication', 'supplier', 'batch_number', 'initial_quantity',
+            'manufacture_date', 'expiry_date', 'wholesale_unit_price_naira',
+            'wholesale_sachet_price_naira', 'wholesale_carton_price_naira',
+            'unit_cost', 'carton_cost', 'selling_price_per_unit',
+            'carton_selling_price', 'wholesale_discount_percent',
+        ]
         widgets = {
             'medication': forms.Select(attrs={'class': SELECT_CLASS}),
             'supplier': forms.Select(attrs={'class': SELECT_CLASS}),
@@ -210,6 +229,11 @@ class GoodsReceiptForm(forms.ModelForm):
             'wholesale_unit_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'wholesale_sachet_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
             'wholesale_carton_price_naira': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'unit_cost': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'carton_cost': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'selling_price_per_unit': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'carton_selling_price': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0'}),
+            'wholesale_discount_percent': forms.NumberInput(attrs={'class': INPUT_CLASS, 'step': '0.01', 'placeholder': '0.00', 'min': '0', 'max': '100'}),
         }
 
     def clean(self):

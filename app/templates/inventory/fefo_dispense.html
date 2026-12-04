@@ -174,17 +174,17 @@
                     </span>
                 </div>
 
-                <!-- Buyer Type Bar: End-User vs Retailer/Reseller -->
+                <!-- Buyer Type Bar: Retail vs Wholesale -->
                 <div class="mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <span class="block font-black text-slate-800 uppercase text-[11px]">Buyer Type &amp; Pricing Mode</span>
-                        <span class="text-[11px] font-semibold text-slate-500">Select Reseller / Retailer to default to discounted Sachet / Carton tiers.</span>
+                        <span class="text-[11px] font-semibold text-slate-500">Switch between End-User retail and Wholesaler pricing. Cart prices update immediately.</span>
                     </div>
                     <div class="flex items-center gap-2">
                         <select id="buyerTypeSelect" onchange="onBuyerTypeChange()"
                                 class="px-3.5 py-2 bg-white border-2 border-slate-300 rounded-xl text-slate-900 text-xs font-black focus:outline-none focus:ring-2 focus:ring-slate-900">
-                            <option value="END_USER">End-User (Walk-In Retail)</option>
-                            <option value="RESELLER">Reseller / Retailer (Bulk Discount)</option>
+                            <option value="RETAIL" {% if buyer_type == 'RETAIL' %}selected{% endif %}>Retail / End-User</option>
+                            <option value="WHOLESALE" {% if buyer_type == 'WHOLESALE' %}selected{% endif %}>Wholesale / Wholesaler</option>
                         </select>
                     </div>
                 </div>
@@ -265,7 +265,9 @@
                             <span id="previewMedSku" class="font-mono font-bold text-slate-600 text-xs px-2 py-0.5 bg-white rounded-lg border border-slate-200"></span>
                         </div>
                         <div class="flex items-center space-x-4">
-                            <span class="text-slate-700 font-bold">Unit Price: <span id="previewMedPrice" class="text-slate-900 font-black font-mono text-sm"></span></span>
+                            <span class="text-slate-700 font-bold">Retail: <span id="previewMedRetailPrice" class="text-slate-900 font-black font-mono text-sm"></span></span>
+                            <span class="text-indigo-700 font-bold">Savings: <span id="previewMedDiscount" class="font-black font-mono text-sm"></span></span>
+                            <span class="text-slate-700 font-bold">Current Price / Pack: <span id="previewMedPrice" class="text-slate-900 font-black font-mono text-sm"></span></span>
                             <span class="text-slate-700 font-bold">Line Total: <span id="previewMedSubtotal" class="text-emerald-800 font-black font-mono text-sm"></span></span>
                         </div>
                     </div>
@@ -295,14 +297,16 @@
                                 <th class="px-6 py-4">Medication</th>
                                 <th class="px-6 py-4 text-center w-32">Available Stock</th>
                                 <th class="px-6 py-4 w-36 text-center">Dispense Qty</th>
-                                <th class="px-6 py-4 w-32 text-right">Unit Price (₦)</th>
-                                <th class="px-6 py-4 text-right w-36">Subtotal (₦)</th>
+                                <th class="px-4 py-4 text-right">Retail / Pack (₦)</th>
+                                <th class="px-4 py-4 text-right">Discount Saved (₦)</th>
+                                <th class="px-4 py-4 text-right">Price / Pack (₦)</th>
+                                <th class="px-4 py-4 text-right">Final Total (₦)</th>
                                 <th class="px-4 py-4 text-center w-12">&nbsp;</th>
                             </tr>
                         </thead>
                         <tbody id="cartTableBody" class="divide-y divide-slate-100 text-slate-800">
                             <tr id="emptyCartRow">
-                                <td colspan="6" class="px-6 py-14 text-center text-slate-400">
+                                <td colspan="8" class="px-6 py-14 text-center text-slate-400">
                                     <div class="w-14 h-14 mx-auto mb-3 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400">
                                         <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
                                     </div>
@@ -405,8 +409,12 @@
                         <span id="summaryTotalUnits" class="font-black text-sm text-emerald-700 font-mono">0 units</span>
                     </div>
                     <div class="flex justify-between items-center py-1">
-                        <span class="text-slate-600 font-bold">Subtotal (₦):</span>
-                        <span id="summarySubtotal" class="font-black text-sm text-slate-900 font-mono">₦0.00</span>
+                        <span class="text-slate-600 font-bold">Retail Subtotal (₦):</span>
+                        <span id="summaryRetailTotal" class="font-black text-sm text-slate-900 font-mono">₦0.00</span>
+                    </div>
+                    <div class="flex justify-between items-center py-1">
+                        <span class="text-indigo-700 font-bold">Wholesale Discount Saved (₦):</span>
+                        <span id="summaryDiscountSaved" class="font-black text-sm text-indigo-700 font-mono">₦0.00</span>
                     </div>
 
                     <!-- Grand Total Banner -->
@@ -579,6 +587,7 @@
     // Client-side catalog cache injected from backend
     const CATALOG = {{ catalog_json|safe }};
     let currentGrandTotal = 0;
+    let currentBuyerType = '{{ buyer_type }}';
 
     // Initialize cart on page load
     document.addEventListener('DOMContentLoaded', () => {
@@ -626,34 +635,97 @@
             stockNumberEl.className = 'text-base font-black text-emerald-800 font-mono';
         }
 
-        // Populate tier dropdown labels with exact pack sizes & prices
-        const tierSelect = document.getElementById('packTierSelect');
-        if (tierSelect) {
-            tierSelect.options[0].text = `Unit (1 ${med.unit}) — ${formatNaira(med.selling_price)}`;
-            tierSelect.options[1].text = `Sachet (${med.units_per_sachet} ${med.unit}) — ${formatNaira(med.sachet_selling_price)}`;
-            tierSelect.options[2].text = `Carton (${med.units_per_carton} ${med.unit}) — ${formatNaira(med.carton_selling_price)}`;
-        }
+        updateTierOptions(med);
         updateTierPreviewBanner();
+    }
+
+    function getTierPrices(med, tier) {
+        let multiplier = 1;
+        let retailPrice = Number.parseFloat(med.selling_price) || 0;
+        let wholesaleField = 'wholesale_unit_price_naira';
+        if (tier === 'SACHET') {
+            multiplier = Number(med.units_per_sachet) || 1;
+            retailPrice = Number.parseFloat(med.sachet_selling_price) || (retailPrice * multiplier);
+            wholesaleField = 'wholesale_sachet_price_naira';
+        } else if (tier === 'CARTON') {
+            multiplier = Number(med.units_per_carton) || 1;
+            retailPrice = Number.parseFloat(med.carton_selling_price) || (retailPrice * multiplier);
+            wholesaleField = 'wholesale_carton_price_naira';
+        }
+        const explicitWholesale = Number.parseFloat(med[wholesaleField]) || 0;
+        const discountPercent = Number.parseFloat(med.wholesale_discount_percent) || 0;
+        const wholesalePrice = explicitWholesale > 0
+            ? explicitWholesale
+            : Math.round((retailPrice * (1 - discountPercent / 100) + Number.EPSILON) * 100) / 100;
+        return {
+            multiplier,
+            retailPrice,
+            wholesalePrice,
+            discountPerPack: Math.max(0, retailPrice - wholesalePrice)
+        };
+    }
+
+    function updateTierOptions(med) {
+        const tierSelect = document.getElementById('packTierSelect');
+        if (!tierSelect) return;
+        [
+            ['UNIT', `Unit (1 ${med.unit})`],
+            ['SACHET', `Sachet (${med.units_per_sachet} ${med.unit})`],
+            ['CARTON', `Carton (${med.units_per_carton} ${med.unit})`]
+        ].forEach(([tier, label], index) => {
+            const prices = getTierPrices(med, tier);
+            tierSelect.options[index].text =
+                `${label} — Retail ${formatNaira(prices.retailPrice)} / Wholesale ${formatNaira(prices.wholesalePrice)}`;
+        });
     }
 
     function getActiveTierInfo(med) {
         const tier = (document.getElementById('packTierSelect')?.value || 'UNIT').toUpperCase();
-        if (tier === 'SACHET') {
-            return { tier: 'SACHET', label: `Sachet (${med.units_per_sachet} ${med.unit})`, multiplier: med.units_per_sachet || 1, price: med.sachet_selling_price || (med.selling_price * (med.units_per_sachet || 1)) };
-        }
-        if (tier === 'CARTON') {
-            return { tier: 'CARTON', label: `Carton (${med.units_per_carton} ${med.unit})`, multiplier: med.units_per_carton || 1, price: med.carton_selling_price || (med.selling_price * (med.units_per_carton || 1)) };
-        }
-        return { tier: 'UNIT', label: `Unit (1 ${med.unit})`, multiplier: 1, price: med.selling_price };
+        const details = getTierPrices(med, tier);
+        const price = (document.getElementById('buyerTypeSelect')?.value || currentBuyerType) === 'WHOLESALE'
+            ? details.wholesalePrice
+            : details.retailPrice;
+        return {
+            tier,
+            label: `${tier[0] + tier.slice(1).toLowerCase()} (${details.multiplier} ${med.unit})`,
+            multiplier: details.multiplier,
+            retailPrice: details.retailPrice,
+            discountPerPack: (document.getElementById('buyerTypeSelect')?.value || currentBuyerType) === 'WHOLESALE'
+                ? details.discountPerPack
+                : 0,
+            price
+        };
     }
 
-    function onBuyerTypeChange() {
-        const buyerType = document.getElementById('buyerTypeSelect').value;
-        const tierSelect = document.getElementById('packTierSelect');
-        if (tierSelect) {
-            tierSelect.value = buyerType === 'RESELLER' ? 'CARTON' : 'UNIT';
-        }
+    async function onBuyerTypeChange() {
+        const select = document.getElementById('buyerTypeSelect');
+        const buyerType = select.value;
+        const previousBuyerType = currentBuyerType;
+        currentBuyerType = buyerType;
+        const medId = document.getElementById('medicationSelect').value;
+        if (medId && CATALOG[medId]) updateTierOptions(CATALOG[medId]);
         updateTierPreviewBanner();
+        try {
+            const response = await fetch("{% url 'cart_set_buyer_type' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': '{{ csrf_token }}',
+                    'X-Requested-With': 'XMLHttpRequest'
+                },
+                body: JSON.stringify({ buyer_type: buyerType })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Unable to update buyer pricing.');
+            currentBuyerType = data.buyer_type;
+            await fetchCartContents();
+        } catch (error) {
+            currentBuyerType = previousBuyerType;
+            select.value = previousBuyerType;
+            if (medId && CATALOG[medId]) updateTierOptions(CATALOG[medId]);
+            updateTierPreviewBanner();
+            alert(error.message || 'Unable to update buyer pricing.');
+        }
     }
 
     function onPackTierChange() {
@@ -671,6 +743,8 @@
         const totalBaseUnits = qty * tierInfo.multiplier;
         document.getElementById('previewMedName').textContent = med.name;
         document.getElementById('previewMedSku').textContent = `${med.sku} • ${tierInfo.label} • Deducts ${totalBaseUnits} ${med.unit}`;
+        document.getElementById('previewMedRetailPrice').textContent = formatNaira(tierInfo.retailPrice);
+        document.getElementById('previewMedDiscount').textContent = formatNaira(tierInfo.discountPerPack * qty);
         document.getElementById('previewMedPrice').textContent = formatNaira(tierInfo.price);
         document.getElementById('previewMedSubtotal').textContent = formatNaira(tierInfo.price * qty);
         infoDiv.classList.remove('hidden');
@@ -709,13 +783,18 @@
         
         const summaryItems = document.getElementById('summaryItemCount');
         const summaryUnits = document.getElementById('summaryTotalUnits');
-        const summarySubtotal = document.getElementById('summarySubtotal');
+        const summaryRetailTotal = document.getElementById('summaryRetailTotal');
+        const summaryDiscountSaved = document.getElementById('summaryDiscountSaved');
         const summaryGrandTotal = document.getElementById('summaryGrandTotal');
+        if (cartData.buyer_type) {
+            currentBuyerType = cartData.buyer_type;
+            document.getElementById('buyerTypeSelect').value = currentBuyerType;
+        }
 
         if (!cartData.items || cartData.items.length === 0) {
             tbody.innerHTML = `
                 <tr id="emptyCartRow">
-                    <td colspan="6" class="px-6 py-14 text-center text-slate-400">
+                    <td colspan="8" class="px-6 py-14 text-center text-slate-400">
                         <div class="w-14 h-14 mx-auto mb-3 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400">
                             <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
                         </div>
@@ -729,7 +808,8 @@
             unitsCounter.textContent = '0 Total Units';
             summaryItems.textContent = '0';
             summaryUnits.textContent = '0';
-            summarySubtotal.textContent = '₦0.00';
+            summaryRetailTotal.textContent = '₦0.00';
+            summaryDiscountSaved.textContent = '₦0.00';
             summaryGrandTotal.textContent = '₦0.00';
             currentGrandTotal = 0;
             const pcnBoxEmpty = document.getElementById('pcnComplianceBox');
@@ -766,7 +846,13 @@
                     </div>
                 </td>
                 <td class="px-6 py-4 text-right font-mono font-black text-slate-900 text-xs">
-                    ${formatNaira(item.unit_price)}
+                    ${formatNaira(item.retail_pack_price)}
+                </td>
+                <td class="px-6 py-4 text-right font-mono font-black text-indigo-700 text-xs">
+                    ${formatNaira(item.discount_saved)}
+                </td>
+                <td class="px-6 py-4 text-right font-mono font-black text-slate-900 text-xs">
+                    ${formatNaira(item.pack_price)}
                 </td>
                 <td class="px-6 py-4 text-right font-mono font-black text-emerald-700 text-sm">
                     ${formatNaira(item.subtotal)}
@@ -784,9 +870,10 @@
         unitsCounter.textContent = `${cartData.total_units} Total Units`;
         summaryItems.textContent = cartData.item_count;
         summaryUnits.textContent = `${cartData.total_units} units`;
-        summarySubtotal.textContent = formatNaira(cartData.total_naira);
+        summaryRetailTotal.textContent = formatNaira(cartData.retail_total_naira);
+        summaryDiscountSaved.textContent = formatNaira(cartData.discount_saved_naira);
         summaryGrandTotal.textContent = formatNaira(cartData.total_naira);
-        currentGrandTotal = cartData.total_naira;
+        currentGrandTotal = Number(cartData.total_naira);
         const pcnBox = document.getElementById('pcnComplianceBox');
         const pcnBadge = document.getElementById('pcnComplianceBadge');
         if (pcnBox) {
@@ -827,7 +914,7 @@
                     'X-CSRFToken': '{{ csrf_token }}',
                     'X-Requested-With': 'XMLHttpRequest'
                 },
-                body: JSON.stringify({ medication_id: medId, quantity: qty, pack_tier: document.getElementById('packTierSelect')?.value || 'UNIT', buyer_type: document.getElementById('buyerTypeSelect')?.value || 'END_USER' })
+                body: JSON.stringify({ medication_id: medId, quantity: qty, pack_tier: document.getElementById('packTierSelect')?.value || 'UNIT', buyer_type: document.getElementById('buyerTypeSelect')?.value || 'RETAIL' })
             });
             const data = await res.json();
             if (res.ok) {
@@ -952,7 +1039,7 @@
                     prescriber_reg_no: (document.getElementById('prescriberRegNo')?.value || '').trim(),
                     health_facility: (document.getElementById('healthFacility')?.value || '').trim(),
                     payment_method: paymentMethod,
-                    buyer_type: document.getElementById('buyerTypeSelect')?.value || 'END_USER',
+                    buyer_type: document.getElementById('buyerTypeSelect')?.value || 'RETAIL',
                     notes: notes
                 })
             });
