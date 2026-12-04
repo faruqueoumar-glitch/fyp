@@ -4,6 +4,611 @@
 
 {% block main_content %}
 <style>
+    /* Self-contained POS Layout & Theme Styles (PharmaAudit OS) */
+    .pos-shell {
+        max-width: 1460px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        font-family: inherit;
+    }
+
+    /* Top KPI & Quick Actions Row */
+    .pos-top-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+    }
+    .pos-kpi-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: 14px;
+    }
+    .pos-kpi-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 14px 20px;
+        min-width: 225px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+    }
+    .pos-kpi-label {
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #64748b;
+        margin-bottom: 4px;
+    }
+    .pos-kpi-value-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .pos-kpi-value {
+        font-size: 24px;
+        font-weight: 900;
+        color: #0f172a;
+        letter-spacing: -0.02em;
+        line-height: 1.1;
+    }
+    .pos-kpi-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 9px;
+        border-radius: 9999px;
+        background: #10b981;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 800;
+        line-height: 1;
+    }
+    .pos-top-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .pos-action-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 16px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        color: #1e293b;
+        font-size: 13px;
+        font-weight: 700;
+        text-decoration: none;
+        cursor: pointer;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+        transition: all 0.15s ease;
+    }
+    .pos-action-btn:hover {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+    }
+    .pos-action-btn-reset:hover {
+        background: #fff1f2;
+        border-color: #fecdd3;
+        color: #be123c;
+    }
+
+    /* Main Dual-Pane Workspace */
+    .pos-workspace {
+        display: grid;
+        grid-template-columns: 1.18fr 1fr;
+        gap: 20px;
+        align-items: start;
+    }
+    @media (max-width: 1080px) {
+        .pos-workspace {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .pos-panel {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 20px;
+        padding: 20px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+
+    .pos-panel-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 14px;
+    }
+    .pos-panel-title {
+        font-size: 16px;
+        font-weight: 800;
+        color: #0f172a;
+        margin: 0;
+    }
+
+    /* Segmented Retail / Wholesale Toggle */
+    .pos-mode-switch {
+        display: inline-flex;
+        align-items: center;
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+        border-radius: 9999px;
+        padding: 3px;
+    }
+    .pos-mode-btn {
+        border: none;
+        background: transparent;
+        color: #475569;
+        font-size: 12px;
+        font-weight: 800;
+        padding: 5px 14px;
+        border-radius: 9999px;
+        cursor: pointer;
+        transition: all 0.15s ease;
+    }
+    .pos-mode-btn.active-retail {
+        background: #0b132b;
+        color: #ffffff;
+        box-shadow: 0 1px 2px rgba(11, 19, 43, 0.25);
+    }
+    .pos-mode-btn.active-wholesale {
+        background: #10b981;
+        color: #ffffff;
+        box-shadow: 0 1px 2px rgba(16, 185, 129, 0.25);
+    }
+
+    /* Search Bar */
+    .pos-search-wrap {
+        position: relative;
+        margin-bottom: 16px;
+    }
+    .pos-search-input {
+        width: 100%;
+        padding: 11px 82px 11px 14px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #0f172a;
+        outline: none;
+        box-sizing: border-box;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .pos-search-input:focus {
+        border-color: #10b981;
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
+    }
+    .pos-search-count {
+        position: absolute;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 11px;
+        font-weight: 700;
+        color: #64748b;
+        pointer-events: none;
+    }
+
+    /* 2-Column Medication Card Grid */
+    .pos-med-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        max-height: calc(100vh - 285px);
+        min-height: 430px;
+        overflow-y: auto;
+        padding-right: 4px;
+    }
+    @media (max-width: 640px) {
+        .pos-med-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+    .pos-med-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 15px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 11px;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .pos-med-card:hover {
+        border-color: #cbd5e1;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+    }
+    .pos-med-card.hidden-card {
+        display: none !important;
+    }
+    .pos-med-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .pos-med-name {
+        font-size: 14px;
+        font-weight: 800;
+        color: #0f172a;
+        line-height: 1.25;
+        margin: 0;
+    }
+    .pos-med-unit {
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+        margin-top: 2px;
+    }
+    .pos-stock-pill {
+        flex-shrink: 0;
+        padding: 4px 9px;
+        border-radius: 8px;
+        background: #fef3c7;
+        border: 1px solid #fde68a;
+        color: #92400e;
+        text-align: center;
+        line-height: 1.15;
+    }
+    .pos-stock-pill.out-of-stock {
+        background: #ffe4e6;
+        border-color: #fecdd3;
+        color: #9f1239;
+    }
+    .pos-stock-num {
+        display: block;
+        font-size: 12px;
+        font-weight: 900;
+    }
+    .pos-stock-sub {
+        display: block;
+        font-size: 9px;
+        font-weight: 700;
+    }
+    .pos-batch-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 9999px;
+        background: #f1f5f9;
+        color: #334155;
+        font-size: 11px;
+        font-weight: 700;
+        width: fit-content;
+        max-width: 100%;
+    }
+    .pos-tier-label {
+        display: block;
+        font-size: 11px;
+        font-weight: 700;
+        color: #475569;
+        margin-bottom: 4px;
+    }
+    .pos-tier-select {
+        width: 100%;
+        padding: 8px 10px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #0f172a;
+        outline: none;
+    }
+    .pos-tier-select:focus {
+        border-color: #10b981;
+    }
+    .pos-med-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 2px;
+    }
+    .pos-med-price {
+        font-size: 15px;
+        font-weight: 900;
+        color: #0f172a;
+    }
+    .pos-add-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 8px 14px;
+        background: #0b132b;
+        color: #ffffff;
+        border: none;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: background 0.15s ease;
+    }
+    .pos-add-btn:hover:not(:disabled) {
+        background: #10b981;
+    }
+    .pos-add-btn:disabled {
+        background: #cbd5e1;
+        color: #64748b;
+        cursor: not-allowed;
+    }
+
+    /* Right Pane: Cart & Checkout */
+    .pos-cart-badges {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .pos-badge-blue {
+        padding: 4px 10px;
+        border-radius: 9999px;
+        background: #e0f2fe;
+        color: #0369a1;
+        font-size: 11px;
+        font-weight: 800;
+    }
+    .pos-badge-mint {
+        padding: 4px 10px;
+        border-radius: 9999px;
+        background: #dcfce7;
+        color: #15803d;
+        font-size: 11px;
+        font-weight: 800;
+    }
+
+    .pos-form-grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 14px;
+    }
+    @media (max-width: 640px) {
+        .pos-form-grid-2 {
+            grid-template-columns: 1fr;
+        }
+    }
+    .pos-field-label {
+        display: block;
+        font-size: 10px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #475569;
+        margin-bottom: 5px;
+    }
+    .pos-input {
+        width: 100%;
+        padding: 9px 12px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #0f172a;
+        outline: none;
+        box-sizing: border-box;
+    }
+    .pos-input:focus {
+        border-color: #10b981;
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12);
+    }
+
+    /* Cart Items List */
+    .pos-cart-list {
+        border-top: 1px solid #f1f5f9;
+        border-bottom: 1px solid #f1f5f9;
+        max-height: 215px;
+        overflow-y: auto;
+        margin-bottom: 12px;
+    }
+    .pos-cart-empty {
+        padding: 28px 16px;
+        text-align: center;
+        color: #64748b;
+        font-size: 12px;
+    }
+    .pos-cart-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 11px 4px;
+        border-bottom: 1px solid #f1f5f9;
+    }
+    .pos-cart-row:last-child {
+        border-bottom: none;
+    }
+    .pos-cart-item-title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+    }
+    .pos-cart-item-sub {
+        font-size: 11px;
+        font-weight: 600;
+        color: #64748b;
+        margin-top: 2px;
+    }
+    .pos-stepper {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .pos-step-btn {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 14px;
+        font-weight: 800;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+    }
+    .pos-step-btn:hover {
+        background: #f1f5f9;
+    }
+    .pos-step-qty {
+        min-width: 18px;
+        text-align: center;
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+    }
+    .pos-cart-row-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .pos-cart-row-price {
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+        min-width: 74px;
+        text-align: right;
+    }
+    .pos-remove-btn {
+        border: none;
+        background: transparent;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 4px;
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .pos-remove-btn:hover {
+        color: #e11d48;
+        background: #fff1f2;
+    }
+
+    /* Wholesale Savings Bar */
+    .pos-savings-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 14px;
+        border-radius: 10px;
+        background: #ecfdf5;
+        border: 1px solid #a7f3d0;
+        color: #065f46;
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 12px;
+    }
+
+    /* Dark Navy Total Banner */
+    .pos-total-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 15px 18px;
+        border-radius: 14px;
+        background: #0b132b;
+        color: #ffffff;
+        margin-bottom: 12px;
+    }
+    .pos-total-label {
+        font-size: 12px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #cbd5e1;
+    }
+    .pos-total-amount {
+        font-size: 24px;
+        font-weight: 900;
+        color: #ffffff;
+        letter-spacing: -0.02em;
+    }
+
+    /* Tender & Notes Box */
+    .pos-tender-box {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 14px;
+    }
+    .pos-change-pill {
+        width: 100%;
+        padding: 9px 12px;
+        background: #e2e8f0;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+        box-sizing: border-box;
+    }
+
+    /* Primary Emerald CTA Button */
+    .pos-checkout-btn {
+        width: 100%;
+        padding: 14px 20px;
+        background: #10b981;
+        color: #ffffff;
+        border: none;
+        border-radius: 12px;
+        font-size: 14px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        cursor: pointer;
+        box-shadow: 0 2px 6px rgba(16, 185, 129, 0.25);
+        transition: background 0.15s ease;
+    }
+    .pos-checkout-btn:hover:not(:disabled) {
+        background: #059669;
+    }
+    .pos-checkout-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+
+    /* PCN Restricted Drug Alert Box */
+    .pos-pcn-box {
+        background: #fff1f2;
+        border: 1px solid #fecdd3;
+        border-radius: 12px;
+        padding: 12px;
+        margin-bottom: 12px;
+    }
+
+    /* Modal & Print Styles */
+    .pos-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        z-index: 60;
+    }
+    .pos-modal-backdrop.hidden {
+        display: none !important;
+    }
     @media print {
         body * { visibility: hidden !important; }
         #receiptModal, #receiptModal * { visibility: visible !important; }
@@ -26,191 +631,134 @@
     }
 </style>
 
-<div class="max-w-[1440px] mx-auto space-y-4">
-    <!-- Compact Top Status & Action Strip -->
-    <div class="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-3 sm:gap-5">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                POS Dispensing Engine
-            </span>
-            <div class="flex items-center gap-4 text-xs font-bold text-slate-600">
-                <span>Today: <strong class="font-mono font-black text-slate-900">₦{{ today_sales_total|floatformat:2 }}</strong> <span class="text-slate-400">({{ today_tx_count }})</span></span>
-                <span class="text-slate-300">|</span>
-                <span>Dispensed: <strong class="font-mono font-black text-emerald-700">{{ today_units_total }}</strong> units</span>
-                <span class="hidden md:inline text-slate-300">|</span>
-                <span class="hidden md:inline">Catalog: <strong class="font-mono font-black text-slate-900">{{ medications|length }}</strong></span>
-                <span class="hidden xl:inline text-slate-300">|</span>
-                <span class="hidden xl:inline text-emerald-700 font-mono">SHA-256 Ledger</span>
+<div class="pos-shell">
+    <!-- Top KPI Cards & Quick Actions -->
+    <div class="pos-top-bar">
+        <div class="pos-kpi-group">
+            <div class="pos-kpi-card">
+                <span class="pos-kpi-label">Today's Total Sales</span>
+                <div class="pos-kpi-value-row">
+                    <span id="kpiTodaySales" class="pos-kpi-value">₦{{ today_sales_total|floatformat:2 }}</span>
+                    <span id="kpiTodayTxBadge" class="pos-kpi-pill">{{ today_tx_count }} sale{{ today_tx_count|pluralize }}</span>
+                </div>
+            </div>
+
+            <div class="pos-kpi-card">
+                <span class="pos-kpi-label">Units Sales</span>
+                <div class="pos-kpi-value-row">
+                    <span id="kpiTodayUnits" class="pos-kpi-value">{{ today_units_total }} Units</span>
+                    <span class="pos-kpi-pill">FEFO Active</span>
+                </div>
             </div>
         </div>
 
-        <div class="flex items-center gap-2">
-            <a href="{% url 'medications_list' %}" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition flex items-center gap-1.5">
-                <svg class="w-3.5 h-3.5 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
-                <span>Catalog</span>
-            </a>
-            <a href="{% url 'sales_history' %}" class="px-3 py-1.5 bg-[#0B132B] hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5">
-                <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <div class="pos-top-actions">
+            <a href="{% url 'sales_history' %}" class="pos-action-btn">
+                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                 <span>Sales Ledger</span>
             </a>
-            <button type="button" onclick="clearCart()" class="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 font-bold text-xs rounded-xl transition">
-                Reset
+            <button type="button" onclick="clearCart()" class="pos-action-btn pos-action-btn-reset">
+                <span>Reset</span>
             </button>
         </div>
     </div>
 
-    <!-- Balanced Dual-Pane POS Workspace -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <!-- Main Dual-Pane POS Workspace -->
+    <div class="pos-workspace">
 
-        <!-- LEFT PANE (50%): Select Medication from Stock -->
-        <div class="lg:col-span-6 bg-white border border-slate-200 rounded-3xl shadow-xs overflow-hidden flex flex-col">
-            <!-- Header & Retail / Wholesale Mode Toggle -->
-            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                <div class="flex items-center gap-2.5">
-                    <span class="w-6 h-6 rounded-full bg-[#0B132B] text-white text-xs font-black flex items-center justify-center font-mono">1</span>
-                    <h2 class="font-black text-slate-900 text-base">Select Medication from Stock</h2>
+        <!-- LEFT PANE: 2-Column Quick-Tap Medication Cards -->
+        <div class="pos-panel">
+            <div class="pos-panel-header">
+                <h2 class="pos-panel-title">Select Medication from Stock</h2>
+                <div class="pos-mode-switch" role="group" aria-label="Pricing mode">
+                    <button type="button" id="modeBtnRetail" onclick="setBuyerMode('RETAIL')" class="pos-mode-btn">Retail</button>
+                    <button type="button" id="modeBtnWholesale" onclick="setBuyerMode('WHOLESALE')" class="pos-mode-btn">Wholesale</button>
                 </div>
-
-                <div class="flex items-center gap-2">
-                    <span class="text-[10px] font-black uppercase tracking-wider text-slate-400">Mode</span>
-                    <div class="inline-flex p-0.5 rounded-full bg-slate-100 border border-slate-200" role="group" aria-label="Pricing mode">
-                        <button type="button" id="modeBtnRetail" onclick="setBuyerMode('RETAIL')"
-                                class="px-3 py-1 rounded-full text-xs font-black transition">
-                            Retail
-                        </button>
-                        <button type="button" id="modeBtnWholesale" onclick="setBuyerMode('WHOLESALE')"
-                                class="px-3 py-1 rounded-full text-xs font-black transition">
-                            Wholesale
-                        </button>
-                    </div>
-                    <select id="buyerTypeSelect" class="hidden" onchange="onBuyerTypeChange()">
-                        <option value="RETAIL" {% if buyer_type == 'RETAIL' %}selected{% endif %}>Retail</option>
-                        <option value="WHOLESALE" {% if buyer_type == 'WHOLESALE' %}selected{% endif %}>Wholesale</option>
-                    </select>
-                </div>
+                <select id="buyerTypeSelect" style="display:none;" onchange="onBuyerTypeChange()">
+                    <option value="RETAIL" {% if buyer_type == 'RETAIL' %}selected{% endif %}>Retail</option>
+                    <option value="WHOLESALE" {% if buyer_type == 'WHOLESALE' %}selected{% endif %}>Wholesale</option>
+                </select>
             </div>
 
             <!-- Instant Search / Barcode Bar -->
-            <div class="px-5 py-3 bg-slate-50/70 border-b border-slate-100">
-                <div class="relative">
-                    <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z"/>
-                    </svg>
-                    <input type="text" id="catalogSearchInput"
-                           placeholder="Search medication by name, SKU, or FEFO batch code..."
-                           oninput="filterCatalogRows()"
-                           onkeydown="handleSearchEnter(event)"
-                           class="w-full pl-10 pr-20 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition">
-                    <span id="visibleMedCount" class="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-slate-400">
-                        {{ medications|length }} items
-                    </span>
-                </div>
+            <div class="pos-search-wrap">
+                <input type="text" id="catalogSearchInput"
+                       class="pos-search-input"
+                       placeholder="Search medication by name, SKU, or FEFO batch code..."
+                       oninput="filterCatalogCards()"
+                       onkeydown="handleSearchEnter(event)">
+                <span id="visibleMedCount" class="pos-search-count">{{ medications|length }} items</span>
             </div>
 
-            <!-- Stock Table Headers -->
-            <div class="grid grid-cols-12 gap-2 px-5 py-2.5 bg-slate-50 border-b border-slate-200/80 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                <div class="col-span-4">Drug Name</div>
-                <div class="col-span-2">FEFO Batch</div>
-                <div class="col-span-2 text-center">Stock</div>
-                <div class="col-span-2">Package Tier</div>
-                <div class="col-span-2 text-right">Naira / Add</div>
-            </div>
-
-            <!-- Medication Stock Rows -->
-            <div id="catalogRowsContainer" class="divide-y divide-slate-100 overflow-y-auto max-h-[calc(100vh-275px)] min-h-[430px]">
+            <!-- 2-Column Medication Card Grid -->
+            <div id="catalogGridContainer" class="pos-med-grid">
                 {% for med in medications %}
-                <div class="catalog-row grid grid-cols-12 gap-2 items-center px-5 py-3 hover:bg-slate-50/90 transition {% if selected_med_id == med.id|stringformat:'s' %}bg-emerald-50/60{% endif %}"
+                <div class="pos-med-card"
                      data-med-id="{{ med.id }}"
                      data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }}">
-                    <!-- Drug Name -->
-                    <div class="col-span-4 pr-1">
-                        <div class="font-bold text-slate-900 text-xs sm:text-sm leading-snug">{{ med.name }}</div>
-                        <div class="flex items-center gap-1.5 mt-0.5">
-                            <span class="font-mono text-[10px] text-slate-400">{{ med.sku }}</span>
-                            {% if med.drug_schedule == 'CONTROLLED' %}
-                            <span class="px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-black text-[9px] uppercase">Ctrl</span>
-                            {% elif med.drug_schedule == 'POM' %}
-                            <span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-black text-[9px] uppercase">Rx</span>
-                            {% endif %}
+                    <div>
+                        <div class="pos-med-top">
+                            <div>
+                                <h3 class="pos-med-name">{{ med.name }}</h3>
+                                <div class="pos-med-unit">{{ med.unit }}</div>
+                            </div>
+                            <div class="pos-stock-pill {% if med.non_expired_stock == 0 %}out-of-stock{% endif %}">
+                                <span class="pos-stock-num">{{ med.non_expired_stock }}</span>
+                                <span class="pos-stock-sub">{{ med.unit }} Left</span>
+                            </div>
+                        </div>
+
+                        <div style="margin-top: 8px;">
+                            <span id="fefo-badge-{{ med.id }}" class="pos-batch-pill">{{ med.sku }}</span>
                         </div>
                     </div>
 
-                    <!-- FEFO Batch Code -->
-                    <div class="col-span-2">
-                        <span id="fefo-batch-{{ med.id }}" class="font-mono text-[11px] font-bold text-slate-600 block truncate">—</span>
-                    </div>
-
-                    <!-- Stock Pill -->
-                    <div class="col-span-2 flex justify-center">
-                        <span id="stock-pill-{{ med.id }}"
-                              class="inline-flex flex-col items-center justify-center px-2.5 py-1 rounded-xl border text-center leading-tight {% if med.non_expired_stock == 0 %}bg-rose-50 border-rose-200 text-rose-700{% else %}bg-amber-50 border-amber-300 text-amber-800{% endif %}">
-                            <span class="font-mono font-black text-xs">{{ med.non_expired_stock }}</span>
-                            <span class="text-[9px] font-bold opacity-85">{{ med.unit }}</span>
-                        </span>
-                    </div>
-
-                    <!-- Package Tier Selector -->
-                    <div class="col-span-2">
-                        <select id="row-tier-{{ med.id }}"
-                                onchange="refreshRowPricing('{{ med.id }}')"
-                                class="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-500">
+                    <div>
+                        <label class="pos-tier-label" for="card-tier-{{ med.id }}">Package tier</label>
+                        <select id="card-tier-{{ med.id }}" class="pos-tier-select" onchange="refreshCardPricing('{{ med.id }}')">
                             <option value="UNIT">Unit (1)</option>
                             <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet ({{ med.units_per_sachet }})</option>
                             <option value="CARTON">Carton ({{ med.units_per_carton }})</option>
                         </select>
                     </div>
 
-                    <!-- Naira Price + Quick Add Button -->
-                    <div class="col-span-2 flex flex-col items-end gap-1">
-                        <span id="row-price-{{ med.id }}" class="font-mono font-black text-xs text-slate-900">
-                            ₦{{ med.selling_price_per_unit|floatformat:2 }}
-                        </span>
+                    <div class="pos-med-footer">
+                        <span id="card-price-{{ med.id }}" class="pos-med-price">₦{{ med.selling_price_per_unit|floatformat:2 }}</span>
                         <button type="button"
                                 onclick="quickAddMedication('{{ med.id }}')"
                                 {% if med.non_expired_stock <= 0 %}disabled{% endif %}
-                                class="px-3 py-1 rounded-full bg-[#0B132B] hover:bg-emerald-600 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-[11px] transition shadow-xs cursor-pointer">
-                            + Add
+                                class="pos-add-btn">
+                            <span>+ Add to Cart</span>
                         </button>
                     </div>
                 </div>
                 {% empty %}
-                <div class="px-6 py-16 text-center text-slate-400 text-sm font-bold">
-                    No medications found in inventory.
+                <div style="grid-column: 1 / -1; text-align: center; padding: 48px 16px; color: #64748b; font-weight: 700;">
+                    No medications found in active inventory.
                 </div>
                 {% endfor %}
             </div>
         </div>
 
-        <!-- RIGHT PANE (50%): Dispense Cart & Checkout -->
-        <div class="lg:col-span-6 bg-white border border-slate-200 rounded-3xl shadow-xs p-5 space-y-4">
-            <!-- Header -->
-            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div class="flex items-center gap-2.5">
-                    <span class="w-6 h-6 rounded-full bg-[#0B132B] text-white text-xs font-black flex items-center justify-center font-mono">2</span>
-                    <h2 class="font-black text-slate-900 text-base">Dispense Cart & Checkout</h2>
-                </div>
-                <div class="flex items-center gap-2">
-                    <span id="cartItemCountBadge" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono font-bold text-[11px]">0 Items</span>
-                    <span id="cartUnitsCounter" class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-bold text-[11px]">0 Units</span>
+        <!-- RIGHT PANE: Dispense Cart & Checkout -->
+        <div class="pos-panel">
+            <div class="pos-panel-header">
+                <h2 class="pos-panel-title">Dispense Cart & Checkout</h2>
+                <div class="pos-cart-badges">
+                    <span id="cartItemCountBadge" class="pos-badge-blue">0 Items</span>
+                    <span id="cartUnitsCounter" class="pos-badge-mint">0 Units</span>
                 </div>
             </div>
 
             <!-- Patient Name & Payment Mode -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="pos-form-grid-2">
                 <div>
-                    <label class="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                        Patient Name / Prescription Ref <span class="text-rose-600">*</span>
-                    </label>
-                    <input type="text" id="patientInfoInput" placeholder="e.g. Adebayo Ibrahim / Rx #4089"
-                           class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition">
+                    <label class="pos-field-label" for="patientInfoInput">Patient Name / Prescription Ref <span style="color:#e11d48;">*</span></label>
+                    <input type="text" id="patientInfoInput" class="pos-input" placeholder="e.g. Adebayo Ibrahim / Rx #4089">
                 </div>
                 <div>
-                    <label class="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                        Payment Mode <span class="text-rose-600">*</span>
-                    </label>
-                    <select id="paymentMethodSelect"
-                            class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition">
+                    <label class="pos-field-label" for="paymentMethodSelect">Payment Mode <span style="color:#e11d48;">*</span></label>
+                    <select id="paymentMethodSelect" class="pos-input">
                         <option value="CASH" selected>Cash Payment (₦)</option>
                         <option value="POS_CARD">POS / Debit Card (₦)</option>
                         <option value="TRANSFER">Instant Bank Transfer (₦)</option>
@@ -219,70 +767,61 @@
                 </div>
             </div>
 
-            <!-- PCN / NAFDAC Compliance Drawer (Auto-shows only for Rx / Controlled items) -->
-            <div id="pcnComplianceBox" class="hidden p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-2.5">
-                <div class="flex items-center justify-between">
-                    <span id="pcnComplianceBadge" class="px-2.5 py-0.5 bg-rose-700 text-white font-black text-[10px] uppercase rounded-full">PCN Rx / Controlled Audit</span>
-                    <span class="text-[10px] font-bold text-rose-700">Mandatory Verification</span>
+            <!-- PCN / NAFDAC Compliance Drawer (Auto-shows for Rx / Controlled drugs) -->
+            <div id="pcnComplianceBox" class="pos-pcn-box" style="display:none;">
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                    <span id="pcnComplianceBadge" style="background:#be123c; color:#fff; font-size:10px; font-weight:800; padding:2px 8px; border-radius:9999px; text-transform:uppercase;">PCN Rx / Controlled Audit</span>
+                    <span style="font-size:10px; font-weight:700; color:#9f1239;">Mandatory Verification</span>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input type="text" id="patientIdOrPhone" placeholder="Patient Phone / NIN / Hosp ID *" class="px-3 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-bold text-slate-900">
-                    <input type="text" id="prescriberName" placeholder="Prescriber Full Name *" class="px-3 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-bold text-slate-900">
-                    <input type="text" id="prescriberRegNo" placeholder="MDCN / PCN Reg No. *" class="px-3 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-mono font-bold text-slate-900">
-                    <input type="text" id="healthFacility" placeholder="Hospital / Clinic (Optional)" class="px-3 py-1.5 bg-white border border-rose-200 rounded-xl text-xs font-bold text-slate-900">
-                </div>
-            </div>
-
-            <!-- Itemized Dispense Cart List -->
-            <div id="cartItemsContainer" class="space-y-2 max-h-[235px] overflow-y-auto pr-0.5">
-                <div class="border border-dashed border-slate-200 rounded-2xl py-8 px-4 text-center">
-                    <p class="font-bold text-slate-700 text-xs">Your dispense cart is empty</p>
-                    <p class="text-[11px] text-slate-400 mt-0.5">Click <strong>+ Add</strong> on any medication on the left to add items.</p>
+                <div class="pos-form-grid-2" style="margin-bottom:0; gap:8px;">
+                    <input type="text" id="patientIdOrPhone" class="pos-input" placeholder="Patient Phone / NIN / Hosp ID *">
+                    <input type="text" id="prescriberName" class="pos-input" placeholder="Prescriber Full Name *">
+                    <input type="text" id="prescriberRegNo" class="pos-input" placeholder="MDCN / PCN Reg No. *">
+                    <input type="text" id="healthFacility" class="pos-input" placeholder="Hospital / Clinic (Optional)">
                 </div>
             </div>
 
-            <!-- Wholesale Savings Pill Banner -->
-            <div class="flex items-center justify-between px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
-                <div class="flex items-center gap-2 text-xs font-bold">
-                    <span class="w-4 h-4 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center text-[10px]">✓</span>
-                    <span>Wholesale Savings: <strong id="summaryDiscountSaved" class="font-mono font-black">₦0.00</strong></span>
+            <!-- Itemized Cart List -->
+            <div id="cartItemsContainer" class="pos-cart-list">
+                <div class="pos-cart-empty">
+                    <strong>Your dispense cart is empty</strong><br>
+                    Click <strong>+ Add to Cart</strong> on any medication card on the left.
                 </div>
-                <span class="text-[11px] font-mono text-emerald-700">Retail: <strong id="summaryRetailTotal">₦0.00</strong></span>
             </div>
 
-            <!-- Dark Midnight Navy Total Card -->
-            <div class="bg-[#0B132B] text-white rounded-2xl px-5 py-3.5 flex items-center justify-between shadow-sm">
-                <div>
-                    <span class="block text-[10px] font-black uppercase tracking-widest text-slate-400">Total Amount Due</span>
-                    <span id="summaryGrandTotal" class="font-mono font-black text-2xl sm:text-3xl tracking-tight text-white">₦0.00</span>
-                </div>
-                <span class="px-2.5 py-1 rounded-lg bg-white/10 text-emerald-300 font-mono font-bold text-xs">NGN</span>
+            <!-- Wholesale Savings Bar -->
+            <div class="pos-savings-bar">
+                <span>✓ Wholesale Savings: <strong id="summaryDiscountSaved">₦0.00</strong></span>
+                <span>Retail: <strong id="summaryRetailTotal">₦0.00</strong></span>
             </div>
 
-            <!-- Cash Tender / Change Helper + Optional Note -->
-            <div class="grid grid-cols-12 gap-2.5 items-end bg-slate-50 border border-slate-200/80 rounded-2xl p-3">
-                <div class="col-span-4">
-                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Cash Tendered (₦)</label>
-                    <input type="number" id="cashTenderInput" min="0" step="100" placeholder="e.g. 5000" oninput="calculateChange()"
-                           class="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-500">
-                </div>
-                <div class="col-span-4">
-                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Change Due (₦)</label>
-                    <div id="changeDueDisplay" class="px-3 py-1.5 bg-white border border-slate-200 rounded-xl font-mono text-xs font-black text-slate-800 text-center">
-                        ₦0.00
+            <!-- Dark Navy Total Banner -->
+            <div class="pos-total-banner">
+                <span class="pos-total-label">Total Amount Due</span>
+                <span id="summaryGrandTotal" class="pos-total-amount">₦0.00</span>
+            </div>
+
+            <!-- Cash Tendered, Change Due & Counseling Note -->
+            <div class="pos-tender-box">
+                <div class="pos-form-grid-2" style="margin-bottom:10px;">
+                    <div>
+                        <label class="pos-field-label" for="cashTenderInput">Cash Tendered (₦)</label>
+                        <input type="number" id="cashTenderInput" class="pos-input" min="0" step="100" placeholder="e.g. 10000" oninput="calculateChange()">
+                    </div>
+                    <div>
+                        <label class="pos-field-label">Change Due (₦)</label>
+                        <div id="changeDueDisplay" class="pos-change-pill">₦0.00</div>
                     </div>
                 </div>
-                <div class="col-span-4">
-                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Counseling Note</label>
-                    <input type="text" id="transactionNotesInput" placeholder="Optional note"
-                           class="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-emerald-500">
+                <div>
+                    <label class="pos-field-label" for="transactionNotesInput">Counseling Note</label>
+                    <input type="text" id="transactionNotesInput" class="pos-input" placeholder="Optional Note">
                 </div>
             </div>
 
-            <!-- Primary Dispense & Print CTA -->
-            <button type="button" id="btnCheckout" onclick="processCheckout()" disabled
-                    class="w-full py-3.5 px-6 rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:bg-emerald-500/45 disabled:cursor-not-allowed text-white font-black text-sm shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+            <!-- Primary Emerald Checkout Button -->
+            <button type="button" id="btnCheckout" onclick="processCheckout()" disabled class="pos-checkout-btn">
+                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                 <span>Dispense & Print Receipt</span>
             </button>
         </div>
@@ -290,92 +829,78 @@
 </div>
 
 <!-- 80mm Thermal Receipt Modal -->
-<div id="receiptModal" class="hidden fixed inset-0 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-    <div id="receiptPrintCard" class="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden my-auto">
-        <!-- Modal Top Bar -->
-        <div class="no-print px-5 py-3.5 bg-[#0B132B] text-white flex items-center justify-between">
-            <span id="modalReceiptRef" class="font-mono font-bold text-xs text-emerald-300">Receipt: —</span>
-            <a id="modalFullReceiptLink" href="#" target="_blank" class="text-[11px] font-bold text-slate-300 hover:text-white underline">
-                Open 80mm Print Page ↗
-            </a>
+<div id="receiptModal" class="pos-modal-backdrop hidden">
+    <div id="receiptPrintCard" style="background:#ffffff; border-radius:20px; max-width:430px; width:100%; border:1px solid #e2e8f0; overflow:hidden; box-shadow:0 20px 40px rgba(15,23,42,0.25);">
+        <div class="no-print" style="background:#0b132b; color:#ffffff; padding:12px 18px; display:flex; align-items:center; justify-content:space-between;">
+            <span id="modalReceiptRef" style="font-family:monospace; font-size:12px; font-weight:700; color:#6ee7b7;">Receipt: —</span>
+            <a id="modalFullReceiptLink" href="#" target="_blank" style="font-size:11px; font-weight:700; color:#cbd5e1; text-decoration:underline;">Open 80mm Print Page ↗</a>
         </div>
 
-        <!-- Printable Receipt Body -->
-        <div class="p-6 space-y-4">
-            <div class="text-center border-b border-dashed border-slate-300 pb-4">
-                <img id="modalBranchLogoImg" src="" alt="" class="hidden h-10 mx-auto mb-2 object-contain">
-                <div id="modalBranchLogoFallback" class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 font-black text-sm flex items-center justify-center mx-auto mb-2">Rx</div>
-                <h3 id="modalBranchName" class="font-black text-slate-900 text-base uppercase tracking-tight">PharmaAudit OS</h3>
-                <p id="modalBranchAddress" class="text-xs text-slate-500 mt-0.5">Authorized Dispensing Pharmacy</p>
-                <div class="flex flex-wrap items-center justify-center gap-2 mt-1 text-[11px] font-mono text-slate-500">
-                    <span id="modalBranchCode" class="hidden px-2 py-0.5 bg-slate-100 rounded"></span>
-                    <span id="modalBranchPhoneWrap" class="hidden">Tel: <span id="modalBranchPhone"></span></span>
-                    <span id="modalBranchPcnWrap" class="hidden">PCN: <span id="modalBranchPcn"></span></span>
+        <div style="padding:20px;">
+            <div style="text-align:center; border-bottom:1px dashed #cbd5e1; padding-bottom:14px; margin-bottom:14px;">
+                <img id="modalBranchLogoImg" src="" alt="" style="display:none; height:40px; margin:0 auto 8px auto; object-fit:contain;">
+                <div id="modalBranchLogoFallback" style="width:38px; height:38px; border-radius:10px; background:#d1fae5; color:#065f46; font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; margin:0 auto 8px auto;">Rx</div>
+                <h3 id="modalBranchName" style="margin:0; font-size:15px; font-weight:900; color:#0f172a; text-transform:uppercase;">PharmaAudit OS</h3>
+                <p id="modalBranchAddress" style="margin:3px 0 0 0; font-size:11px; color:#64748b;">Authorized Dispensing Pharmacy</p>
+                <div style="margin-top:5px; font-size:10px; font-family:monospace; color:#64748b;">
+                    <span id="modalBranchCode" style="display:none;"></span>
+                    <span id="modalBranchPhoneWrap" style="display:none;"> • Tel: <span id="modalBranchPhone"></span></span>
+                    <span id="modalBranchPcnWrap" style="display:none;"> • PCN: <span id="modalBranchPcn"></span></span>
                 </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-y-1 text-xs border-b border-dashed border-slate-300 pb-3">
-                <span class="text-slate-500">Receipt Ref:</span>
-                <span id="modalReceiptRefText" class="font-mono font-bold text-slate-900 text-right">—</span>
-                <span class="text-slate-500">Date & Time:</span>
-                <span id="modalReceiptDate" class="font-mono text-slate-800 text-right">—</span>
-                <span class="text-slate-500">Patient / Rx:</span>
-                <span id="modalReceiptPatient" class="font-bold text-slate-900 text-right">—</span>
-                <span class="text-slate-500">Payment Mode:</span>
-                <span id="modalReceiptPayment" class="font-bold text-slate-900 text-right">—</span>
-                <span class="text-slate-500">Pharmacist:</span>
-                <span id="modalReceiptPharmacist" class="font-semibold text-slate-800 text-right">—</span>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:11px; border-bottom:1px dashed #cbd5e1; padding-bottom:12px; margin-bottom:12px;">
+                <span style="color:#64748b;">Receipt Ref:</span>
+                <span id="modalReceiptRefText" style="font-family:monospace; font-weight:800; color:#0f172a; text-align:right;">—</span>
+                <span style="color:#64748b;">Date & Time:</span>
+                <span id="modalReceiptDate" style="font-family:monospace; color:#1e293b; text-align:right;">—</span>
+                <span style="color:#64748b;">Patient / Rx:</span>
+                <span id="modalReceiptPatient" style="font-weight:700; color:#0f172a; text-align:right;">—</span>
+                <span style="color:#64748b;">Payment Mode:</span>
+                <span id="modalReceiptPayment" style="font-weight:700; color:#0f172a; text-align:right;">—</span>
+                <span style="color:#64748b;">Pharmacist:</span>
+                <span id="modalReceiptPharmacist" style="font-weight:600; color:#1e293b; text-align:right;">—</span>
             </div>
 
-            <div class="overflow-x-auto">
-                <table class="w-full text-xs">
-                    <thead class="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
-                        <tr>
-                            <th class="px-3 py-2 text-left">Item</th>
-                            <th class="px-3 py-2 text-center">Qty</th>
-                            <th class="px-3 py-2 text-right">Price</th>
-                            <th class="px-3 py-2 text-right">Total</th>
-                        </tr>
-                    </thead>
-                    <tbody id="modalReceiptItemsBody" class="divide-y divide-slate-100 text-slate-800 font-bold"></tbody>
-                    <tfoot class="bg-slate-100 border-t-2 border-slate-200 font-black">
-                        <tr>
-                            <td colspan="3" class="px-3 py-3 text-right uppercase text-slate-700 text-[11px]">Grand Total Paid:</td>
-                            <td class="px-3 py-3 text-right font-mono text-sm text-slate-900" id="modalReceiptGrandTotal">₦0.00</td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">
+                <thead>
+                    <tr style="background:#f8fafc; border-bottom:1px solid #e2e8f0; color:#64748b; text-transform:uppercase; font-size:10px;">
+                        <th style="padding:7px 8px; text-align:left;">Item</th>
+                        <th style="padding:7px 8px; text-align:center;">Qty</th>
+                        <th style="padding:7px 8px; text-align:right;">Price</th>
+                        <th style="padding:7px 8px; text-align:right;">Total</th>
+                    </tr>
+                </thead>
+                <tbody id="modalReceiptItemsBody"></tbody>
+                <tfoot>
+                    <tr style="background:#f1f5f9; border-top:2px solid #cbd5e1; font-weight:900;">
+                        <td colspan="3" style="padding:9px 8px; text-align:right; color:#334155;">GRAND TOTAL PAID:</td>
+                        <td id="modalReceiptGrandTotal" style="padding:9px 8px; text-align:right; font-family:monospace; font-size:13px; color:#0f172a;">₦0.00</td>
+                    </tr>
+                </tfoot>
+            </table>
 
-            <div class="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-bold text-emerald-900 flex items-center gap-2">
-                <svg class="w-4 h-4 text-emerald-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
-                <span>FEFO stock deducted & verified in SHA-256 audit ledger.</span>
+            <div style="padding:9px 12px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:10px; font-size:11px; font-weight:700; color:#065f46;">
+                ✓ FEFO stock deducted & verified in SHA-256 audit ledger.
             </div>
         </div>
 
-        <!-- Modal Footer Buttons -->
-        <div class="no-print px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
-            <button type="button" onclick="printReceiptArea()" class="px-4 py-2.5 bg-[#0B132B] hover:bg-slate-800 text-white font-black text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-                <span>Print Receipt</span>
+        <div class="no-print" style="padding:14px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <button type="button" onclick="printReceiptArea()" style="padding:10px 16px; background:#0b132b; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
+                Print Receipt
             </button>
-            <button type="button" onclick="closeReceiptModal()" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs rounded-xl transition cursor-pointer">
+            <button type="button" onclick="closeReceiptModal()" style="padding:10px 18px; background:#10b981; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
                 + Start Next Sale
             </button>
         </div>
     </div>
 </div>
 
-<!-- Processing Overlay -->
-<div id="loadingOverlay" class="hidden fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50">
-    <div class="bg-white rounded-3xl p-7 text-center space-y-3 shadow-2xl border border-slate-200 max-w-xs w-full mx-4">
-        <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700">
-            <svg class="w-7 h-7 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-        </div>
-        <div>
-            <h4 class="font-black text-slate-900 text-sm">Processing Sale...</h4>
-            <p class="text-xs font-semibold text-slate-500 mt-0.5">Deducting FEFO batches & logging audit hash...</p>
-        </div>
+<!-- Processing Spinner Overlay -->
+<div id="loadingOverlay" class="pos-modal-backdrop hidden">
+    <div style="background:#ffffff; border-radius:20px; padding:26px; text-align:center; max-width:300px; width:100%; border:1px solid #e2e8f0;">
+        <div style="font-size:15px; font-weight:900; color:#0f172a;">Processing Sale...</div>
+        <div style="font-size:12px; font-weight:600; color:#64748b; margin-top:4px;">Deducting FEFO batches & logging audit hash...</div>
     </div>
 </div>
 
@@ -386,7 +911,7 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         syncModeButtons(currentBuyerType);
-        hydrateCatalogRows();
+        hydrateCatalogCards();
         fetchCartContents();
     });
 
@@ -421,28 +946,32 @@
         return { multiplier, retailPrice, wholesalePrice };
     }
 
-    function hydrateCatalogRows() {
+    function hydrateCatalogCards() {
         Object.keys(CATALOG).forEach(medId => {
             const med = CATALOG[medId];
-            const batchEl = document.getElementById(`fefo-batch-${medId}`);
-            const rowEl = document.querySelector(`.catalog-row[data-med-id="${medId}"]`);
-            if (batchEl && med.batches && med.batches.length > 0) {
-                const topBatch = med.batches[0];
-                batchEl.textContent = topBatch.batch_number;
-                batchEl.title = `Expires: ${topBatch.expiry_date} (${topBatch.days_to_expiry} days)`;
-                if (rowEl) {
-                    rowEl.dataset.search = `${rowEl.dataset.search} ${topBatch.batch_number.toLowerCase()}`;
+            const badgeEl = document.getElementById(`fefo-badge-${medId}`);
+            const cardEl = document.querySelector(`.pos-med-card[data-med-id="${medId}"]`);
+            if (badgeEl) {
+                if (med.batches && med.batches.length > 0) {
+                    const topBatch = med.batches[0];
+                    badgeEl.textContent = `${med.sku} / ${topBatch.batch_number}`;
+                    badgeEl.title = `FEFO Expiry: ${topBatch.expiry_date} (${topBatch.days_to_expiry} days left)`;
+                    if (cardEl) {
+                        cardEl.dataset.search = `${cardEl.dataset.search} ${topBatch.batch_number.toLowerCase()}`;
+                    }
+                } else {
+                    badgeEl.textContent = med.sku;
                 }
             }
-            refreshRowPricing(medId);
+            refreshCardPricing(medId);
         });
     }
 
-    function refreshRowPricing(medId) {
+    function refreshCardPricing(medId) {
         const med = CATALOG[medId];
         if (!med) return;
-        const tierSelect = document.getElementById(`row-tier-${medId}`);
-        const priceEl = document.getElementById(`row-price-${medId}`);
+        const tierSelect = document.getElementById(`card-tier-${medId}`);
+        const priceEl = document.getElementById(`card-price-${medId}`);
         const tier = (tierSelect?.value || 'UNIT').toUpperCase();
         const prices = getTierPrices(med, tier);
         const activePrice = currentBuyerType === 'WHOLESALE' ? prices.wholesalePrice : prices.retailPrice;
@@ -458,13 +987,13 @@
         if (selectEl) selectEl.value = mode;
 
         if (mode === 'WHOLESALE') {
-            wholesaleBtn.className = 'px-3 py-1 rounded-full text-xs font-black transition bg-emerald-500 text-white shadow-xs';
-            retailBtn.className = 'px-3 py-1 rounded-full text-xs font-black transition text-slate-600 hover:text-slate-900';
+            wholesaleBtn.className = 'pos-mode-btn active-wholesale';
+            retailBtn.className = 'pos-mode-btn';
         } else {
-            retailBtn.className = 'px-3 py-1 rounded-full text-xs font-black transition bg-[#0B132B] text-white shadow-xs';
-            wholesaleBtn.className = 'px-3 py-1 rounded-full text-xs font-black transition text-slate-600 hover:text-slate-900';
+            retailBtn.className = 'pos-mode-btn active-retail';
+            wholesaleBtn.className = 'pos-mode-btn';
         }
-        Object.keys(CATALOG).forEach(refreshRowPricing);
+        Object.keys(CATALOG).forEach(refreshCardPricing);
     }
 
     async function setBuyerMode(mode) {
@@ -503,14 +1032,14 @@
         }
     }
 
-    function filterCatalogRows() {
+    function filterCatalogCards() {
         const query = (document.getElementById('catalogSearchInput')?.value || '').trim().toLowerCase();
-        const rows = document.querySelectorAll('.catalog-row');
+        const cards = document.querySelectorAll('.pos-med-card');
         let visible = 0;
-        rows.forEach(row => {
-            const haystack = row.dataset.search || '';
+        cards.forEach(card => {
+            const haystack = card.dataset.search || '';
             const match = !query || haystack.includes(query);
-            row.classList.toggle('hidden', !match);
+            card.classList.toggle('hidden-card', !match);
             if (match) visible++;
         });
         const countEl = document.getElementById('visibleMedCount');
@@ -520,17 +1049,16 @@
     function handleSearchEnter(event) {
         if (event.key !== 'Enter') return;
         event.preventDefault();
-        const visibleRows = Array.from(document.querySelectorAll('.catalog-row:not(.hidden)'));
-        if (visibleRows.length === 1) {
-            const medId = visibleRows[0].dataset.medId;
-            quickAddMedication(medId);
+        const visibleCards = Array.from(document.querySelectorAll('.pos-med-card:not(.hidden-card)'));
+        if (visibleCards.length === 1) {
+            quickAddMedication(visibleCards[0].dataset.medId);
         }
     }
 
     async function quickAddMedication(medId) {
         const parsedId = parseInt(medId, 10);
         if (!parsedId) return;
-        const packTier = document.getElementById(`row-tier-${medId}`)?.value || 'UNIT';
+        const packTier = document.getElementById(`card-tier-${medId}`)?.value || 'UNIT';
 
         try {
             const res = await fetch("{% url 'cart_add_item' %}", {
@@ -579,6 +1107,8 @@
         const summaryRetailTotal = document.getElementById('summaryRetailTotal');
         const summaryDiscountSaved = document.getElementById('summaryDiscountSaved');
         const summaryGrandTotal = document.getElementById('summaryGrandTotal');
+        const pcnBox = document.getElementById('pcnComplianceBox');
+        const pcnBadge = document.getElementById('pcnComplianceBadge');
 
         if (cartData.buyer_type && cartData.buyer_type !== currentBuyerType) {
             currentBuyerType = cartData.buyer_type;
@@ -587,9 +1117,9 @@
 
         if (!cartData.items || cartData.items.length === 0) {
             container.innerHTML = `
-                <div class="border border-dashed border-slate-200 rounded-2xl py-8 px-4 text-center">
-                    <p class="font-bold text-slate-700 text-xs">Your dispense cart is empty</p>
-                    <p class="text-[11px] text-slate-400 mt-0.5">Click <strong>+ Add</strong> on any medication on the left to add items.</p>
+                <div class="pos-cart-empty">
+                    <strong>Your dispense cart is empty</strong><br>
+                    Click <strong>+ Add to Cart</strong> on any medication card on the left.
                 </div>
             `;
             countBadge.textContent = '0 Items';
@@ -598,7 +1128,7 @@
             summaryDiscountSaved.textContent = '₦0.00';
             summaryGrandTotal.textContent = '₦0.00';
             currentGrandTotal = 0;
-            document.getElementById('pcnComplianceBox')?.classList.add('hidden');
+            if (pcnBox) pcnBox.style.display = 'none';
             btnCheckout.disabled = true;
             calculateChange();
             return;
@@ -606,38 +1136,24 @@
 
         container.innerHTML = '';
         cartData.items.forEach(item => {
-            const medInfo = CATALOG[String(item.medication_id)];
-            const fefoBatch = (medInfo && medInfo.batches && medInfo.batches.length > 0)
-                ? medInfo.batches[0].batch_number
-                : item.sku;
-
             const row = document.createElement('div');
-            row.className = 'flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50/70 border border-slate-200/90 rounded-2xl';
+            row.className = 'pos-cart-row';
             row.innerHTML = `
-                <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-1.5">
-                        <span class="w-4 h-4 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center text-[10px] flex-shrink-0">✓</span>
-                        <p class="font-bold text-slate-900 text-xs sm:text-sm truncate">${item.name}</p>
-                        ${item.drug_schedule === 'CONTROLLED' ? '<span class="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 font-black text-[9px] uppercase">Ctrl</span>' : (item.drug_schedule === 'POM' ? '<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-black text-[9px] uppercase">Rx</span>' : '')}
-                    </div>
-                    <p class="font-mono text-[10px] text-slate-500 mt-0.5 pl-5">
-                        ${item.tier_label || item.unit} (${item.base_units || item.quantity} ${item.unit}) • <strong class="text-slate-700">${formatNaira(item.subtotal)}</strong>
-                    </p>
+                <div style="min-width:0; flex:1;">
+                    <div class="pos-cart-item-title">${item.name} x ${item.pack_quantity}</div>
+                    <div class="pos-cart-item-sub">${item.tier_label || item.unit} (${item.base_units || item.quantity} ${item.unit})</div>
                 </div>
 
-                <span class="hidden sm:inline-block font-mono text-[11px] font-bold text-slate-500 px-2 py-0.5 bg-white border border-slate-200 rounded-lg">
-                    ${fefoBatch}
-                </span>
+                <div class="pos-stepper">
+                    <button type="button" class="pos-step-btn" onclick="updateCartItemQty('${item.cart_key}', ${item.pack_quantity - 1})">-</button>
+                    <span class="pos-step-qty">${item.pack_quantity}</span>
+                    <button type="button" class="pos-step-btn" onclick="updateCartItemQty('${item.cart_key}', ${item.pack_quantity + 1})">+</button>
+                </div>
 
-                <div class="flex items-center gap-1.5 flex-shrink-0">
-                    <button type="button" onclick="updateCartItemQty('${item.cart_key}', ${item.pack_quantity - 1})"
-                            class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-black text-xs flex items-center justify-center transition cursor-pointer">-</button>
-                    <span class="w-7 text-center font-mono font-black text-xs text-slate-900">${item.pack_quantity}</span>
-                    <button type="button" onclick="updateCartItemQty('${item.cart_key}', ${item.pack_quantity + 1})"
-                            class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-black text-xs flex items-center justify-center transition cursor-pointer">+</button>
-                    <button type="button" onclick="removeCartItem('${item.cart_key}')"
-                            class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition cursor-pointer" title="Remove">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
+                <div class="pos-cart-row-right">
+                    <span class="pos-cart-row-price">${formatNaira(item.subtotal)}</span>
+                    <button type="button" class="pos-remove-btn" onclick="removeCartItem('${item.cart_key}')" title="Remove item">
+                        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                     </button>
                 </div>
             `;
@@ -651,16 +1167,14 @@
         summaryGrandTotal.textContent = formatNaira(cartData.total_naira);
         currentGrandTotal = Number(cartData.total_naira);
 
-        const pcnBox = document.getElementById('pcnComplianceBox');
-        const pcnBadge = document.getElementById('pcnComplianceBadge');
         if (pcnBox) {
             if (cartData.has_restricted) {
-                pcnBox.classList.remove('hidden');
+                pcnBox.style.display = 'block';
                 if (pcnBadge) {
                     pcnBadge.textContent = cartData.has_controlled ? 'PCN Controlled Drug Register' : 'PCN Prescription Verification';
                 }
             } else {
-                pcnBox.classList.add('hidden');
+                pcnBox.style.display = 'none';
             }
         }
 
@@ -727,17 +1241,20 @@
 
         if (tender <= 0 || currentGrandTotal <= 0) {
             changeDisplay.textContent = '₦0.00';
-            changeDisplay.className = 'px-3 py-1.5 bg-white border border-slate-200 rounded-xl font-mono text-xs font-black text-slate-800 text-center';
+            changeDisplay.style.background = '#e2e8f0';
+            changeDisplay.style.color = '#0f172a';
             return;
         }
 
         const change = tender - currentGrandTotal;
         if (change >= 0) {
             changeDisplay.textContent = formatNaira(change);
-            changeDisplay.className = 'px-3 py-1.5 bg-emerald-50 border border-emerald-300 rounded-xl font-mono text-xs font-black text-emerald-800 text-center';
+            changeDisplay.style.background = '#d1fae5';
+            changeDisplay.style.color = '#065f46';
         } else {
-            changeDisplay.textContent = '-' + formatNaira(Math.abs(change));
-            changeDisplay.className = 'px-3 py-1.5 bg-rose-50 border border-rose-300 rounded-xl font-mono text-xs font-black text-rose-700 text-center';
+            changeDisplay.textContent = 'Short: ' + formatNaira(Math.abs(change));
+            changeDisplay.style.background = '#ffe4e6';
+            changeDisplay.style.color = '#9f1239';
         }
     }
 
@@ -802,7 +1319,7 @@
 
     function showReceiptModal(saleData) {
         const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-        const showEl = (id) => { const el = document.getElementById(id); if (el) el.classList.remove('hidden'); };
+        const showEl = (id) => { const el = document.getElementById(id); if (el) el.style.display = 'inline'; };
 
         if (saleData.branch) {
             const b = saleData.branch;
@@ -814,8 +1331,8 @@
             if (b.logo_data) {
                 const img = document.getElementById('modalBranchLogoImg');
                 const fb = document.getElementById('modalBranchLogoFallback');
-                if (img) { img.src = b.logo_data; img.alt = b.shop_name || 'Branch Logo'; img.classList.remove('hidden'); }
-                if (fb) fb.classList.add('hidden');
+                if (img) { img.src = b.logo_data; img.alt = b.shop_name || 'Branch Logo'; img.style.display = 'block'; }
+                if (fb) fb.style.display = 'none';
             }
         }
 
@@ -835,14 +1352,15 @@
         if (saleData.dispensed_items) {
             saleData.dispensed_items.forEach(item => {
                 const tr = document.createElement('tr');
+                tr.style.borderBottom = '1px solid #f1f5f9';
                 tr.innerHTML = `
-                    <td class="px-3 py-2.5">
-                        <p class="font-bold text-slate-900">${item.name}</p>
-                        <p class="font-mono text-[10px] text-slate-500">${item.sku} • Bal: ${item.remaining_stock} ${item.unit}</p>
+                    <td style="padding:8px;">
+                        <div style="font-weight:800; color:#0f172a;">${item.name}</div>
+                        <div style="font-family:monospace; font-size:10px; color:#64748b;">${item.sku} • Bal: ${item.remaining_stock} ${item.unit}</div>
                     </td>
-                    <td class="px-3 py-2.5 text-center font-mono text-emerald-700">${item.quantity} ${item.unit}</td>
-                    <td class="px-3 py-2.5 text-right font-mono text-slate-700">${formatNaira(item.unit_price)}</td>
-                    <td class="px-3 py-2.5 text-right font-mono text-slate-900">${formatNaira(item.subtotal)}</td>
+                    <td style="padding:8px; text-align:center; font-family:monospace; font-weight:800; color:#047857;">${item.quantity} ${item.unit}</td>
+                    <td style="padding:8px; text-align:right; font-family:monospace; color:#334155;">${formatNaira(item.unit_price)}</td>
+                    <td style="padding:8px; text-align:right; font-family:monospace; font-weight:800; color:#0f172a;">${formatNaira(item.subtotal)}</td>
                 `;
                 tbody.appendChild(tr);
             });
