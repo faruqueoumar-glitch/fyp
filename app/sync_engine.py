@@ -175,7 +175,8 @@ class BackgroundSyncWorker(threading.Thread):
         self.relay_url = getattr(settings, 'SYNC_RELAY_URL', None)
 
     def run(self):
-        self.peer_manager.start()
+        if os.environ.get("PHARMAAUDIT_STANDALONE") != "1":
+            self.peer_manager.start()
         try:
             while not self._stop_event.is_set():
                 self._sync_cycle()
@@ -194,6 +195,8 @@ class BackgroundSyncWorker(threading.Thread):
                 .first()
                 or Pharmacy.objects.values_list("id", flat=True).first()
             )
+        if os.environ.get("PHARMAAUDIT_STANDALONE") == "1" and os.environ.get("PHARMAAUDIT_DB_READY") != "1":
+            return
         if not pharmacy_id:
             return
         device_id = get_persistent_device_id(pharmacy_id)

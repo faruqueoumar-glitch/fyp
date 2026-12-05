@@ -26,6 +26,7 @@ DOWNLOADS_DIR = Path.home() / "Downloads"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 os.environ["PHARMAAUDIT_STANDALONE"] = "1"
+os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(DATA_DIR / "webview2"))
 os.environ["PHARMAAUDIT_DATA_DIR"] = str(DATA_DIR)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{DATA_DIR / 'db.sqlite3'}")
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "src.settings.dev")
@@ -232,6 +233,7 @@ class DesktopAPI:
 
 def start_server():
     call_command("migrate", interactive=False)
+    os.environ["PHARMAAUDIT_DB_READY"] = "1"
     application = get_wsgi_application()
     serve(application, host=HOST, port=PORT, threads=6)
 
@@ -256,6 +258,14 @@ def on_loaded(window):
 
 
 if __name__ == "__main__":
+    import socket as _sock
+    _SINGLE_INSTANCE_LOCK = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    try:
+        _SINGLE_INSTANCE_LOCK.bind(("127.0.0.1", 48765))
+    except OSError:
+        webbrowser.open(LOCAL_URL)
+        sys.exit(0)
+
     server_thread = threading.Thread(target=start_server, daemon=True)
     server_thread.start()
     wait_for_server(LOCAL_URL)

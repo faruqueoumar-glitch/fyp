@@ -114,3 +114,13 @@ if os.environ.get("PHARMAAUDIT_STANDALONE") == "1":
     STATIC_ROOT = _bundle_root / "src" / "staticfiles"
     if "whitenoise.middleware.WhiteNoiseMiddleware" not in MIDDLEWARE:
         MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
+
+# Desktop SQLite concurrency hardening (prevents UI freezes during background sync)
+from django.db.backends.signals import connection_created
+def _configure_sqlite_wal(sender, connection, **kwargs):
+    if connection.vendor == "sqlite":
+        with connection.cursor() as cur:
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA busy_timeout=30000;")
+connection_created.connect(_configure_sqlite_wal)

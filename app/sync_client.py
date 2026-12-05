@@ -29,7 +29,7 @@ def _serialize_val(val):
     return str(val) if type(val).__name__ == "UUID" else val
 
 
-def _post_json(url: str, payload: dict, timeout: int = 15) -> dict:
+def _post_json(url: str, payload: dict, timeout: int = 5) -> dict:
     req = Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -157,7 +157,7 @@ def sync_transactions_with_cloud(
         params = {"pharmacy_id": pharmacy_id}
         if last_sync_timestamp:
             params["last_sync_timestamp"] = last_sync_timestamp
-        with urlopen(f"{base}/api/sync/pull/?{urlencode(params)}", timeout=15) as resp:
+        with urlopen(f"{base}/api/sync/pull/?{urlencode(params)}", timeout=5) as resp:
             pull_resp = json.loads(resp.read().decode("utf-8"))
 
         records = pull_resp.get("records", {})
