@@ -83,24 +83,6 @@ DESKTOP_BRIDGE_JS = """
     } catch (_) {}
   }, true);
 
-
-    function makeLink(label, href) {
-      var a = document.createElement('a');
-      a.textContent = label;
-      a.href = href;
-      a.style.cssText = 'padding:4px 9px;border-radius:9999px;text-decoration:none;background:rgba(16,185,129,0.2);color:#a7f3d0;font-size:11px;font-weight:600;';
-      return a;
-    }
-
-    bar.appendChild(makeBtn('← Back', function() { window.history.back(); }));
-    bar.appendChild(makeBtn('Forward →', function() { window.history.forward(); }));
-    bar.appendChild(makeLink('Sign In', '/login/'));
-    bar.appendChild(makeLink('Register', '/register/'));
-    bar.appendChild(makeLink('Guide', '/account-guide/'));
-    document.body.appendChild(bar);
-  }
-
-
   // Intercept CSV / report export links so they save directly to ~/Downloads without triggering PyQt6's broken setPath()
   document.addEventListener('click', function(e) {
     var link = e.target.closest('a[href]');
