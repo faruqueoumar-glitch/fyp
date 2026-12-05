@@ -185,8 +185,25 @@ class BackgroundSyncWorker(threading.Thread):
 
     def _sync_cycle(self):
         pharmacy_id = get_current_pharmacy_id()
-        device_id = get_current_device_id()
+        if not pharmacy_id and os.environ.get("PHARMAAUDIT_STANDALONE") == "1":
+            from .models import CustomUser, Pharmacy
+            user_mgr = getattr(CustomUser, "all_objects", CustomUser.objects)
+            pharmacy_id = (
+                user_mgr.exclude(pharmacy_id__isnull=True)
+                .values_list("pharmacy_id", flat=True)
+                .first()
+                or Pharmacy.objects.values_list("id", flat=True).first()
+            )
         if not pharmacy_id:
+            return
+        device_id = get_persistent_device_id(pharmacy_id)
+        if os.environ.get("PHARMAAUDIT_STANDALONE") == "1" and self.relay_url:
+            from .sync_client import sync_transactions_with_cloud
+            sync_transactions_with_cloud(
+                cloud_base_url=self.relay_url,
+                device_id=device_id,
+                pharmacy_id=int(pharmacy_id),
+            )
             return
 
         # ── Push local changes ──
