@@ -545,8 +545,8 @@ def register_view(request):
         form = RegisterForm(request.POST)
         if form.is_valid():
             shop_name = form.cleaned_data['shop_name']
-            contact_phone = form.cleaned_data['contact_phone']
-            address = form.cleaned_data['physical_address']
+            contact_phone = form.cleaned_data.get('contact_phone', '')
+            address = form.cleaned_data.get('physical_address', '')
             full_name = form.cleaned_data['full_name']
             email = form.cleaned_data['email']
             password = form.cleaned_data['password']

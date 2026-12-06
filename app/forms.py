@@ -54,6 +54,16 @@ class RegisterForm(forms.ModelForm):
         required=False,
         widget=forms.Select(attrs={'class': SELECT_CLASS})
     )
+    contact_phone = forms.CharField(
+        max_length=30,
+        required=False,
+        widget=forms.TextInput(attrs={'class': INPUT_CLASS, 'placeholder': '+234 800 000 0000'})
+    )
+    physical_address = forms.CharField(
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={'class': INPUT_CLASS, 'placeholder': 'Street address, city, state'})
+    )
     password = forms.CharField(
         widget=forms.PasswordInput(attrs={'class': INPUT_CLASS, 'placeholder': 'Enter password', 'id': 'registerPassword'})
     )
@@ -85,6 +95,10 @@ class RegisterForm(forms.ModelForm):
                 self.add_error('shop_name', 'Pharmacy shop name is required.')
             if not cleaned_data.get('full_name'):
                 self.add_error('full_name', 'Owner full name is required.')
+            if not cleaned_data.get('contact_phone'):
+                self.add_error('contact_phone', 'Contact phone number is required.')
+            if not cleaned_data.get('physical_address'):
+                self.add_error('physical_address', 'Physical address is required.')
         return cleaned_data
 
     def clean_email(self):
