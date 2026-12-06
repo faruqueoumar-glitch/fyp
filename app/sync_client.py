@@ -10,10 +10,12 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
 from .models import Medication, MedicationBatch, SalesTransaction
+from .sync_lock import DATABASE_WRITE_LOCK
 from .tenancy import pharmacy_context
 
 User = get_user_model()
 
+CLOUD_REQUEST_TIMEOUT_SECONDS = 5
 MED_SKIP = {"id", "uuid", "pharmacy", "section", "supplier"}
 BATCH_SKIP = {"id", "uuid", "pharmacy", "medication", "supplier"}
 TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
@@ -29,7 +31,11 @@ def _serialize_val(val):
     return str(val) if type(val).__name__ == "UUID" else val
 
 
-def _post_json(url: str, payload: dict, timeout: int = 5) -> dict:
+def _post_json(
+    url: str,
+    payload: dict,
+    timeout: float = CLOUD_REQUEST_TIMEOUT_SECONDS,
+) -> dict:
     req = Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -47,7 +53,7 @@ def save_cloud_login_bundle(bundle: dict) -> User:
     tx_list = bundle.get("transactions", [])
 
     ctx = pharmacy_context(pharmacy_id) if pharmacy_id else pharmacy_context()
-    with ctx, db_transaction.atomic():
+    with DATABASE_WRITE_LOCK, ctx, db_transaction.atomic():
         defaults = {
             "email": user_info.get("email", ""),
             "first_name": user_info.get("first_name", ""),
@@ -147,17 +153,28 @@ def sync_transactions_with_cloud(
         )
         acked_tx_uuids = push_resp.get("acked_uuids") or [row["uuid"] for row in tx_rows]
 
-        with pharmacy_context(pharmacy_id):
-            if acked_tx_uuids:
-                SalesTransaction.objects.filter(
-                    pharmacy_id=pharmacy_id,
-                    uuid__in=acked_tx_uuids,
-                ).update(is_synced=True)
+        if acked_tx_uuids:
+            if not DATABASE_WRITE_LOCK.acquire(blocking=False):
+                return {
+                    "status": "busy",
+                    "error": "Local database is in use by sign-in; sync will retry.",
+                }
+            try:
+                with pharmacy_context(pharmacy_id):
+                    SalesTransaction.objects.filter(
+                        pharmacy_id=pharmacy_id,
+                        uuid__in=acked_tx_uuids,
+                    ).update(is_synced=True)
+            finally:
+                DATABASE_WRITE_LOCK.release()
 
         params = {"pharmacy_id": pharmacy_id}
         if last_sync_timestamp:
             params["last_sync_timestamp"] = last_sync_timestamp
-        with urlopen(f"{base}/api/sync/pull/?{urlencode(params)}", timeout=5) as resp:
+        with urlopen(
+            f"{base}/api/sync/pull/?{urlencode(params)}",
+            timeout=CLOUD_REQUEST_TIMEOUT_SECONDS,
+        ) as resp:
             pull_resp = json.loads(resp.read().decode("utf-8"))
 
         records = pull_resp.get("records", {})
@@ -169,54 +186,62 @@ def sync_transactions_with_cloud(
         allowed_batch = {f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP}
         allowed_tx = {f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP}
 
-        with pharmacy_context(pharmacy_id), db_transaction.atomic():
-            for row in pulled_meds:
-                uid = row.get("uuid")
-                if not uid:
-                    continue
-                defaults = {"pharmacy_id": pharmacy_id}
-                for k, v in row.items():
-                    if k not in allowed_med or v is None:
+        if not DATABASE_WRITE_LOCK.acquire(blocking=False):
+            return {
+                "status": "busy",
+                "error": "Local database is in use by sign-in; sync will retry.",
+            }
+        try:
+            with pharmacy_context(pharmacy_id), db_transaction.atomic():
+                for row in pulled_meds:
+                    uid = row.get("uuid")
+                    if not uid:
                         continue
-                    defaults[k] = parse_datetime(v) if k == "updated_at" and isinstance(v, str) else v
-                Medication.objects.update_or_create(uuid=uid, defaults=defaults)
+                    defaults = {"pharmacy_id": pharmacy_id}
+                    for k, v in row.items():
+                        if k not in allowed_med or v is None:
+                            continue
+                        defaults[k] = parse_datetime(v) if k == "updated_at" and isinstance(v, str) else v
+                    Medication.objects.update_or_create(uuid=uid, defaults=defaults)
 
-            for row in pulled_batches:
-                uid = row.get("uuid")
-                if not uid:
-                    continue
-                med = Medication.objects.filter(uuid=row.get("medication_uuid"), pharmacy_id=pharmacy_id).first()
-                if not med:
-                    continue
-                defaults = {"pharmacy_id": pharmacy_id, "medication": med}
-                for k, v in row.items():
-                    if k not in allowed_batch or v is None:
+                for row in pulled_batches:
+                    uid = row.get("uuid")
+                    if not uid:
                         continue
-                    if k in ("manufacture_date", "expiry_date") and isinstance(v, str):
-                        defaults[k] = parse_date(v[:10]) or v
-                    elif k in ("received_date", "updated_at") and isinstance(v, str):
-                        defaults[k] = parse_datetime(v) or timezone.now()
-                    else:
-                        defaults[k] = v
-                MedicationBatch.objects.update_or_create(uuid=uid, defaults=defaults)
+                    med = Medication.objects.filter(uuid=row.get("medication_uuid"), pharmacy_id=pharmacy_id).first()
+                    if not med:
+                        continue
+                    defaults = {"pharmacy_id": pharmacy_id, "medication": med}
+                    for k, v in row.items():
+                        if k not in allowed_batch or v is None:
+                            continue
+                        if k in ("manufacture_date", "expiry_date") and isinstance(v, str):
+                            defaults[k] = parse_date(v[:10]) or v
+                        elif k in ("received_date", "updated_at") and isinstance(v, str):
+                            defaults[k] = parse_datetime(v) or timezone.now()
+                        else:
+                            defaults[k] = v
+                    MedicationBatch.objects.update_or_create(uuid=uid, defaults=defaults)
 
-            for row in pulled_txs:
-                uid = row.get("uuid")
-                if not uid:
-                    continue
-                defaults = {"pharmacy_id": pharmacy_id}
-                for k, v in row.items():
-                    if k not in allowed_tx or v is None:
+                for row in pulled_txs:
+                    uid = row.get("uuid")
+                    if not uid:
                         continue
-                    if k == "updated_at" and isinstance(v, str):
-                        defaults[k] = parse_datetime(v) or timezone.now()
-                    elif k == "total_amount_naira":
-                        defaults[k] = Decimal(str(v))
-                    else:
-                        defaults[k] = v
-                if "is_synced" in allowed_tx:
-                    defaults["is_synced"] = True
-                SalesTransaction.objects.update_or_create(uuid=uid, defaults=defaults)
+                    defaults = {"pharmacy_id": pharmacy_id}
+                    for k, v in row.items():
+                        if k not in allowed_tx or v is None:
+                            continue
+                        if k == "updated_at" and isinstance(v, str):
+                            defaults[k] = parse_datetime(v) or timezone.now()
+                        elif k == "total_amount_naira":
+                            defaults[k] = Decimal(str(v))
+                        else:
+                            defaults[k] = v
+                    if "is_synced" in allowed_tx:
+                        defaults["is_synced"] = True
+                    SalesTransaction.objects.update_or_create(uuid=uid, defaults=defaults)
+        finally:
+            DATABASE_WRITE_LOCK.release()
 
         pushed_total = len(med_rows) + len(batch_rows) + len(tx_rows)
         pulled_total = len(pulled_meds) + len(pulled_batches) + len(pulled_txs)
@@ -226,5 +251,5 @@ def sync_transactions_with_cloud(
             "pulled": pulled_total,
             "server_timestamp": pull_resp.get("server_timestamp"),
         }
-    except URLError as exc:
+    except (URLError, TimeoutError) as exc:
         return {"status": "offline", "error": str(exc)}

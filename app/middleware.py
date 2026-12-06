@@ -51,6 +51,19 @@ class PharmacyContextMiddleware:
                 reset_current_pharmacy_id(token)
 
 
+class LoginDatabaseWriteLockMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.method == 'POST' and request.path.rstrip('/') == '/login':
+            from .sync_lock import DATABASE_WRITE_LOCK
+
+            with DATABASE_WRITE_LOCK:
+                return self.get_response(request)
+        return self.get_response(request)
+
+
 class BruteForceRateLimitMiddleware:
     """
     Lightweight rate-limiting middleware protecting /login/, /password-reset/, and /register/

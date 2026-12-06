@@ -106,6 +106,7 @@ if os.environ.get("PHARMAAUDIT_STANDALONE") == "1":
             "NAME": _standalone_dir / "db.sqlite3",
         }
     }
+    MIDDLEWARE.insert(0, "app.middleware.LoginDatabaseWriteLockMiddleware")
 
 if os.environ.get("PHARMAAUDIT_STANDALONE") == "1":
     import sys as _sys

@@ -1,3 +1,5 @@
+import faulthandler
+import logging
 import os
 import subprocess
 import sys
@@ -21,12 +23,21 @@ DATA_DIR = Path(
     )
 )
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+(DATA_DIR / "webview2").mkdir(parents=True, exist_ok=True)
+
+_HANG_LOG_PATH = DATA_DIR / "desktop_hang.log"
+_HANG_LOG_FILE = _HANG_LOG_PATH.open("a", encoding="utf-8", buffering=1)
+_DESKTOP_LOGGER = logging.getLogger("pharmaaudit.desktop")
+_DESKTOP_LOGGER.setLevel(logging.INFO)
+_DESKTOP_LOGGER.propagate = False
+_DESKTOP_LOGGER.addHandler(logging.FileHandler(_HANG_LOG_PATH, encoding="utf-8"))
+faulthandler.enable(file=_HANG_LOG_FILE, all_threads=True)
+faulthandler.dump_traceback_later(8, repeat=True, file=_HANG_LOG_FILE)
 
 DOWNLOADS_DIR = Path.home() / "Downloads"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 os.environ["PHARMAAUDIT_STANDALONE"] = "1"
-os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(DATA_DIR / "webview2"))
 os.environ["PHARMAAUDIT_DATA_DIR"] = str(DATA_DIR)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{DATA_DIR / 'db.sqlite3'}")
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "src.settings.dev")
@@ -232,10 +243,14 @@ class DesktopAPI:
             return {"status": "error", "error": f"Cloud sync server returned HTTP {exc.code} ({exc.reason})."}
 
 def start_server():
-    call_command("migrate", interactive=False)
-    os.environ["PHARMAAUDIT_DB_READY"] = "1"
-    application = get_wsgi_application()
-    serve(application, host=HOST, port=PORT, threads=6)
+    try:
+        call_command("migrate", interactive=False)
+        os.environ["PHARMAAUDIT_DB_READY"] = "1"
+        application = get_wsgi_application()
+        serve(application, host=HOST, port=PORT, threads=6)
+    except Exception:
+        _DESKTOP_LOGGER.exception("Desktop web server stopped unexpectedly")
+        raise
 
 
 def wait_for_server(url: str, timeout: float = 20.0) -> bool:
@@ -254,7 +269,13 @@ def on_loaded(window):
     try:
         window.evaluate_js(DESKTOP_BRIDGE_JS)
     except Exception:
-        pass
+        _DESKTOP_LOGGER.exception("Failed to inject the desktop WebView bridge")
+
+
+def schedule_on_loaded(window):
+    timer = threading.Timer(0.4, on_loaded, args=(window,))
+    timer.daemon = True
+    timer.start()
 
 
 if __name__ == "__main__":
@@ -284,8 +305,12 @@ if __name__ == "__main__":
             js_api=api,
         )
         api.window = win
-        win.events.loaded += lambda: on_loaded(win)
-        webview.start(gui="qt") if sys.platform.startswith("linux") else webview.start()
+        win.events.loaded += lambda: schedule_on_loaded(win)
+        if sys.platform.startswith("linux"):
+            webview.start(gui="qt", storage_path=str(DATA_DIR / "webview2"))
+        else:
+            webview.start(storage_path=str(DATA_DIR / "webview2"))
     except Exception:
+        _DESKTOP_LOGGER.exception("Desktop WebView failed to start; opening the local app in a browser")
         webbrowser.open(LOCAL_URL)
         server_thread.join()
