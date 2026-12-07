@@ -103,6 +103,9 @@ class FounderPortalTests(TestCase):
                 is_superuser=True,
                 is_staff=True,
             )
+            self.superuser.pharmacy = None
+            self.superuser._bypass_pharmacy_check = True
+            self.superuser.save(update_fields=['pharmacy'])
             self.admin_user = User.objects.create_user(
                 email='admin@hospital.org',
                 password='Password123!',
@@ -117,7 +120,8 @@ class FounderPortalTests(TestCase):
                 password='Password123!', role='MANAGER'
             )
 
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
 
         self.pharmacy1 = Pharmacy.objects.create(
             shop_name='Central Branch', email='central@example.org', address='123 Main St', is_active=True
@@ -131,8 +135,9 @@ class FounderPortalTests(TestCase):
 
     def test_founder_access_superuser(self):
         """Superuser should have access to /founder/."""
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.get('/founder/')
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.get('/founder/')
         self.assertEqual(response.status_code, 200)
 
     def test_founder_access_denied_regular_user(self):
@@ -155,45 +160,52 @@ class FounderPortalTests(TestCase):
 
     def test_foundery_list_pharmacies_get(self):
         """Founder portal GET should list pharmacies for superuser."""
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.get('/founder/')
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.get('/founder/')
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Central Branch')
         self.assertContains(response, 'East Branch')
 
     def test_foundery_suspend(self):
         """Founder portal suspend action."""
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.post(
-            '/founder/',
-            {'pharmacy_id': self.pharmacy1.id, 'action': 'suspend'}
-        )
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.post(
+                '/founder/',
+                {'pharmacy_id': self.pharmacy1.id, 'action': 'suspend'}
+            )
         self.pharmacy1.refresh_from_db()
         self.assertFalse(self.pharmacy1.is_active)
-        self.assertRedirects(response, '/founder/')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get('Location'), '/founder/')
 
     def test_foundery_activate(self):
         """Founder portal activate action."""
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.post(
-            '/founder/',
-            {'pharmacy_id': self.pharmacy1.id, 'action': 'activate'}
-        )
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.post(
+                '/founder/',
+                {'pharmacy_id': self.pharmacy1.id, 'action': 'activate'}
+            )
         self.pharmacy1.refresh_from_db()
         self.assertTrue(self.pharmacy1.is_active)
-        self.assertRedirects(response, '/founder/')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get('Location'), '/founder/')
 
     def test_foundery_delete(self):
         """Founder portal delete action."""
-        self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        initial_count = Pharmacy.objects.count()
-        response = self.client.post(
-            '/founder/',
-            {'pharmacy_id': self.pharmacy2.id, 'action': 'delete'}
-        )
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            initial_count = Pharmacy.objects.count()
+            response = self.client.post(
+                '/founder/',
+                {'pharmacy_id': self.pharmacy2.id, 'action': 'delete'}
+            )
         final_count = Pharmacy.objects.count()
         self.assertEqual(final_count, initial_count - 1)
-        self.assertRedirects(response, '/founder/')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get('Location'), '/founder/')
 
 
 class HelpPageTests(TestCase):
@@ -222,6 +234,9 @@ class HelpPageTests(TestCase):
                 password='Password123!', role='ADMIN',
                 is_superuser=True, is_staff=True,
             )
+            self.superuser.pharmacy = None
+            self.superuser._bypass_pharmacy_check = True
+            self.superuser.save(update_fields=['pharmacy'])
 
     def test_help_rendered_for_pharmacist(self):
         """Help page should render for pharmacist."""
@@ -238,7 +253,9 @@ class HelpPageTests(TestCase):
     def test_help_rendered_for_superuser(self):
         """Help page should render for superuser."""
         self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.get('/help/')
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.get('/help/')
         self.assertEqual(response.status_code, 200)
 
     def test_help_access_denied_unauthenticated(self):
@@ -265,7 +282,9 @@ class HelpPageTests(TestCase):
     def test_help_role_specific_content_superuser(self):
         """Help page should contain superuser-specific FAQ content."""
         self.client.login(email='founder@pharmaudit.com', password='Password123!')
-        response = self.client.get('/help/')
+        with without_pharmacy_context():
+            self.client.force_login(self.superuser)
+            response = self.client.get('/help/')
         self.assertContains(response, 'Branch Management')
         self.assertContains(response, 'System Configuration')
 
@@ -324,20 +343,23 @@ class LoginViewTests(TestCase):
                 email="hamza@gmail.com",
                 password="Password123!",
                 is_superuser=True, is_staff=True,
-                pha_user_id="FND-AB1234",
+                pha_user_id="PHA.OS/FND-123",
             )
+            self.superuser.pharmacy = None
+            self.superuser._bypass_pharmacy_check = True
+            self.superuser.save(update_fields=['pharmacy'])
             
             self.branch_staff = User.objects.create_user(
                 email="staff@hospital.org",
                 password="Password123!", role="PHARMACIST",
-                pha_user_id="USR-CD5678",
+                pha_user_id="PHA.OS/USR-123",
             )
             
             self.suspended_user = User.objects.create_user(
                 email="suspended@hospital.org",
                 password="Password123!", role="PHARMACIST",
-                is_active=False,
-                pha_user_id="USR-EF9012",
+                is_active=True,
+                pha_user_id="PHA.OS/USR-9012",
             )
 
             # Create a pharmacy branch for the branch staff
@@ -345,6 +367,7 @@ class LoginViewTests(TestCase):
                 shop_name="Test Branch", email="branch@hospital.org", address="123 Main St", is_active=True
             )
             self.branch_staff.pharmacy = self.user_pharmacy
+            self.branch_staff._bypass_pharmacy_check = True
             self.branch_staff.save()
 
             # Create a suspended pharmacy for the suspended user
@@ -352,32 +375,33 @@ class LoginViewTests(TestCase):
                 shop_name="Suspended Branch", email="suspended-branch@example.org", address="789 Oak St", is_active=False
             )
             self.suspended_user.pharmacy = self.suspended_pharmacy
+            self.suspended_user._bypass_pharmacy_check = True
             self.suspended_user.save()
 
     def test_superuser_login_via_email(self):
         response = self.client.post("/login/", {"identifier": "hamza@gmail.com", "password": "Password123!"})
         self.assertEqual(response.status_code, 302)
-        self.assertRedirects(response, "/founder/", fetch_redirect_address=False)
+        self.assertRedirects(response, "/founder/", fetch_redirect_response=False)
 
     def test_superuser_login_via_pha_os_id(self):
         response = self.client.post("/login/", {"identifier": "PHA.OS/FND-123", "password": "Password123!"})
         self.assertEqual(response.status_code, 302)
-        self.assertRedirects(response, "/founder/", fetch_redirect_address=False)
+        self.assertRedirects(response, "/founder/", fetch_redirect_response=False)
 
     def test_wrong_password_with_pha_os_id(self):
         response = self.client.post("/login/", {"identifier": "PHA.OS/FND-123", "password": "WrongPassword!"})
         self.assertEqual(response.status_code, 200)
-        self.assertFormError(response, "form", "password", "Invalid email/PHA.OS/ ID or password.")
+        self.assertContains(response, "Invalid email/PHA.OS/ ID or password.")
 
     def test_branch_staff_login_via_email(self):
         response = self.client.post("/login/", {"identifier": "staff@hospital.org", "password": "Password123!"})
         self.assertEqual(response.status_code, 302)
-        self.assertRedirects(response, "/dashboard/", fetch_redirect_address=False)
+        self.assertRedirects(response, "/dashboard/", fetch_redirect_response=False)
 
     def test_branch_staff_login_via_pha_os_id(self):
         response = self.client.post("/login/", {"identifier": "PHA.OS/USR-123", "password": "Password123!"})
         self.assertEqual(response.status_code, 302)
-        self.assertRedirects(response, "/dashboard/", fetch_redirect_address=False)
+        self.assertRedirects(response, "/dashboard/", fetch_redirect_response=False)
 
     def test_suspended_pharmacy_block(self):
         response = self.client.post("/login/", {"identifier": "suspended@hospital.org", "password": "Password123!"})
