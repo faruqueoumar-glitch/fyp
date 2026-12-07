@@ -610,6 +610,8 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertContains(dispensing_page, 'value="RETAIL"')
         self.assertContains(dispensing_page, 'value="WHOLESALE"')
         self.assertContains(dispensing_page, 'Wholesale Discount Saved (₦)')
+        self.assertContains(dispensing_page, 'processOfflineCheckout')
+        self.assertContains(dispensing_page, 'Offline Verified — Pending Cloud Sync')
 
     def test_checkout_records_buyer_discount_and_fefo_batches(self):
         self._post_json('/dispense/cart/add/', {
