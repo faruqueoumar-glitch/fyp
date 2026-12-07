@@ -7,6 +7,8 @@ import threading
 import time
 import urllib.request
 import webbrowser
+import json
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -17,7 +19,9 @@ sys.path.insert(0, str(BASE_DIR / "src"))
 DATA_DIR = Path(
     os.environ.get("PHARMAAUDIT_DATA_DIR")
     or (
-        Path(os.environ["APPDATA"]) / "PharmaAuditOS"
+        Path(os.environ["LOCALAPPDATA"]) / "PharmaAuditOS"
+        if os.name == "nt" and os.environ.get("LOCALAPPDATA")
+        else Path(os.environ["APPDATA"]) / "PharmaAuditOS"
         if os.name == "nt"
         else Path.home() / ".local" / "share" / "PharmaAuditOS"
     )
@@ -54,10 +58,280 @@ HOST = "0.0.0.0"
 PORT = 8765
 LOCAL_URL = f"http://127.0.0.1:{PORT}"
 
+
+class DesktopNativeVault:
+    """Persistent Windows SQLite vault for the PharmaAuditNativeBridge."""
+
+    def __init__(self, data_dir: Path):
+        self.path = data_dir / "vault.sqlite3"
+        self.lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS entries (
+                    id TEXT PRIMARY KEY,
+                    pharmacy_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entries_pharmacy "
+                "ON entries(pharmacy_id)"
+            )
+
+    def _connect(self):
+        connection = sqlite3.connect(str(self.path), timeout=30)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=30000")
+        return connection
+
+    @staticmethod
+    def _normalize_pharmacy_id(pharmacy_id):
+        try:
+            value = int(pharmacy_id)
+        except (TypeError, ValueError):
+            return None
+        return str(value) if value > 0 else None
+
+    @staticmethod
+    def _json_encode(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    @staticmethod
+    def _json_decode(value):
+        if value is None:
+            return None
+        return json.loads(value)
+
+    def get_active_pharmacy_id(self):
+        with self.lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM metadata WHERE key = ?",
+                ("active_pharmacy_id",),
+            ).fetchone()
+        return self._normalize_pharmacy_id(row[0]) if row else None
+
+    def set_active_pharmacy_id(self, pharmacy_id):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        with self.lock, self._connect() as connection:
+            if tenant_id:
+                connection.execute(
+                    "INSERT INTO metadata(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("active_pharmacy_id", tenant_id),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM metadata WHERE key = ?",
+                    ("active_pharmacy_id",),
+                )
+        return tenant_id
+
+    def get_snapshot(self, pharmacy_id, key):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        if not tenant_id or tenant_id != self.get_active_pharmacy_id():
+            return None
+        with self.lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM entries WHERE id = ?",
+                (f"{tenant_id}:{key}",),
+            ).fetchone()
+        return self._json_decode(row[0]) if row else None
+
+    def put_snapshot(self, pharmacy_id, key, value):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        if not tenant_id or tenant_id != self.get_active_pharmacy_id():
+            raise PermissionError("Refusing to write outside the active pharmacy")
+        if not isinstance(key, str) or not key:
+            raise ValueError("Snapshot key is required")
+        with self.lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO entries(id, pharmacy_id, key, value, updated_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "pharmacy_id=excluded.pharmacy_id, key=excluded.key, "
+                "value=excluded.value, updated_at=excluded.updated_at",
+                (
+                    f"{tenant_id}:{key}",
+                    tenant_id,
+                    key,
+                    self._json_encode(value),
+                    int(time.time()),
+                ),
+            )
+        return True
+
+    def clear_tenant(self, pharmacy_id):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        if not tenant_id:
+            return
+        with self.lock, self._connect() as connection:
+            connection.execute(
+                "DELETE FROM entries WHERE pharmacy_id = ?",
+                (tenant_id,),
+            )
+            if self.get_active_pharmacy_id() == tenant_id:
+                connection.execute(
+                    "DELETE FROM metadata WHERE key = ?",
+                    ("active_pharmacy_id",),
+                )
+
+    def get_pending_sales_count(self, pharmacy_id):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        if not tenant_id or tenant_id != self.get_active_pharmacy_id():
+            return 0
+        outbox = self.get_snapshot(tenant_id, "sync_outbox")
+        if not isinstance(outbox, list):
+            outbox = self.get_snapshot(tenant_id, "outbox")
+        return len(outbox) if isinstance(outbox, list) else 0
+
+    def commit_offline_sale(self, pharmacy_id, sale, batch_updates):
+        tenant_id = self._normalize_pharmacy_id(pharmacy_id)
+        if not tenant_id or tenant_id != self.get_active_pharmacy_id():
+            raise PermissionError("Refusing to commit outside the active pharmacy")
+        if not isinstance(sale, dict) or not isinstance(batch_updates, list):
+            raise ValueError("Offline sale data is incomplete")
+        idempotency_key = str(sale.get("client_idempotency_key") or "")
+        if not idempotency_key:
+            raise ValueError("Offline sale idempotency key is required")
+
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            active_row = connection.execute(
+                "SELECT value FROM metadata WHERE key = ?",
+                ("active_pharmacy_id",),
+            ).fetchone()
+            if not active_row or active_row[0] != tenant_id:
+                connection.rollback()
+                raise PermissionError("Active pharmacy changed before sale commit")
+
+            entry_id = f"{tenant_id}:MedicationBatch"
+            batch_row = connection.execute(
+                "SELECT value FROM entries WHERE id = ?",
+                (entry_id,),
+            ).fetchone()
+            outbox_row = connection.execute(
+                "SELECT value FROM entries WHERE id = ?",
+                (f"{tenant_id}:sync_outbox",),
+            ).fetchone()
+            batch_rows = self._json_decode(batch_row[0]) if batch_row else None
+            outbox = self._json_decode(outbox_row[0]) if outbox_row else []
+            if not isinstance(batch_rows, list):
+                connection.rollback()
+                raise ValueError("Offline medication batches are unavailable")
+            if not isinstance(outbox, list):
+                outbox = []
+            if any(
+                str(entry.get("client_idempotency_key") or entry.get("idempotency_key") or "")
+                == idempotency_key
+                for entry in outbox
+                if isinstance(entry, dict)
+            ):
+                connection.commit()
+                return sale
+
+            today = datetime.now().strftime("%Y-%m-%d")
+            updated_batches = [dict(row) for row in batch_rows]
+            for update in batch_updates:
+                if not isinstance(update, dict):
+                    connection.rollback()
+                    raise ValueError("Invalid batch update")
+                row = next(
+                    (
+                        item for item in updated_batches
+                        if str(item.get("uuid") or "") == str(update.get("uuid") or "")
+                    ),
+                    None,
+                )
+                if not row:
+                    connection.rollback()
+                    raise ValueError("Offline batch not found")
+                expiry = str(row.get("expiry_date") or "")
+                if expiry <= today:
+                    connection.rollback()
+                    raise ValueError("Offline batch is expired")
+                expected = int(update.get("expected_quantity") or 0)
+                quantity = int(update.get("quantity") or 0)
+                if int(row.get("quantity") or row.get("available_quantity") or 0) != expected:
+                    connection.rollback()
+                    raise ValueError("Offline stock changed before sale commit")
+                if quantity < 0:
+                    connection.rollback()
+                    raise ValueError("Offline stock cannot become negative")
+                row["quantity"] = quantity
+                row["available_quantity"] = quantity
+
+            outbox.append(sale)
+            connection.execute(
+                "INSERT INTO entries(id, pharmacy_id, key, value, updated_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (
+                    entry_id,
+                    tenant_id,
+                    "MedicationBatch",
+                    self._json_encode(updated_batches),
+                    int(time.time()),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO entries(id, pharmacy_id, key, value, updated_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (
+                    f"{tenant_id}:sync_outbox",
+                    tenant_id,
+                    "sync_outbox",
+                    self._json_encode(outbox),
+                    int(time.time()),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO entries(id, pharmacy_id, key, value, updated_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (
+                    f"{tenant_id}:pos_cart",
+                    tenant_id,
+                    "pos_cart",
+                    "{}",
+                    int(time.time()),
+                ),
+            )
+            connection.commit()
+        return sale
+
 DESKTOP_BRIDGE_JS = """
 (function() {
   if (window.__paDesktopBridgeBound) return;
   window.__paDesktopBridgeBound = true;
+
+  if (!window.PharmaAuditNativeBridge && window.pywebview && window.pywebview.api) {
+    window.PharmaAuditNativeBridge = {
+      getActivePharmacyId: function() { return window.pywebview.api.native_get_active_pharmacy_id(); },
+      setActivePharmacyId: function(pharmacyId) { return window.pywebview.api.native_set_active_pharmacy_id(pharmacyId); },
+      getSnapshot: function(pharmacyId, key) { return window.pywebview.api.native_get_snapshot(pharmacyId, key); },
+      putSnapshot: function(pharmacyId, key, value) { return window.pywebview.api.native_put_snapshot(pharmacyId, key, value); },
+      clearTenant: function(pharmacyId) { return window.pywebview.api.native_clear_tenant(pharmacyId); },
+      getPendingSalesCount: function(pharmacyId) { return window.pywebview.api.native_get_pending_sales_count(pharmacyId); },
+      commitOfflineSale: function(pharmacyId, sale, batchUpdates) {
+        return window.pywebview.api.native_commit_offline_sale(pharmacyId, sale, batchUpdates);
+      }
+    };
+  }
 
   document.addEventListener('keydown', function(e) {
     if (e.altKey && e.key === 'ArrowLeft') window.history.back();
@@ -194,6 +468,33 @@ class DesktopAPI:
         self.window = None
         self._auto_sync_stop = None
         self._auto_sync_thread = None
+        self.native_vault = DesktopNativeVault(DATA_DIR)
+        self._start_background_sync()
+
+    def native_get_active_pharmacy_id(self):
+        return self.native_vault.get_active_pharmacy_id()
+
+    def native_set_active_pharmacy_id(self, pharmacy_id):
+        return self.native_vault.set_active_pharmacy_id(pharmacy_id)
+
+    def native_get_snapshot(self, pharmacy_id, key):
+        return self.native_vault.get_snapshot(pharmacy_id, key)
+
+    def native_put_snapshot(self, pharmacy_id, key, value):
+        return self.native_vault.put_snapshot(pharmacy_id, key, value)
+
+    def native_clear_tenant(self, pharmacy_id):
+        return self.native_vault.clear_tenant(pharmacy_id)
+
+    def native_get_pending_sales_count(self, pharmacy_id):
+        return self.native_vault.get_pending_sales_count(pharmacy_id)
+
+    def native_commit_offline_sale(self, pharmacy_id, sale, batch_updates):
+        return self.native_vault.commit_offline_sale(
+            pharmacy_id,
+            sale,
+            batch_updates,
+        )
 
     def save_csv_file(self, filename: str, content: str) -> str:
         safe_name = os.path.basename(filename or f"pharma_export_{int(time.time())}.csv")
@@ -211,8 +512,68 @@ class DesktopAPI:
         else:
             final_html = inject + html
         html_path.write_text(final_html, encoding="utf-8")
+
+        if os.name == "nt":
+            try:
+                import win32print
+                import win32api
+
+                printer_name = win32print.GetDefaultPrinter()
+                if printer_name:
+                    win32api.ShellExecute(
+                        0,
+                        "print",
+                        str(html_path),
+                        None,
+                        None,
+                        0,
+                    )
+                    return str(html_path)
+            except Exception:
+                pass
         _open_file(html_path)
         return str(html_path)
+
+    def _start_background_sync(self):
+        if self._auto_sync_thread and self._auto_sync_thread.is_alive():
+            return
+        self._auto_sync_stop = threading.Event()
+
+        def worker():
+            backoff = 15
+            while not self._auto_sync_stop.wait(backoff):
+                try:
+                    with urllib.request.urlopen(
+                        f"{LOCAL_URL}/healthz/?_={int(time.time())}",
+                        timeout=3,
+                    ) as response:
+                        if response.status >= 500:
+                            continue
+                    config = _read_sync_config()
+                    if config.get("mode") != "auto":
+                        backoff = 15
+                        continue
+                    pharmacy_id = self.native_vault.get_active_pharmacy_id()
+                    if not pharmacy_id:
+                        backoff = 15
+                        continue
+                    self.sync_now(
+                        "https://pharmaauditos.pythonanywhere.com",
+                        "desktop-local",
+                        int(pharmacy_id),
+                        "",
+                    )
+                    backoff = 15
+                except Exception as error:
+                    _DESKTOP_LOGGER.warning("Desktop background sync failed: %s", error)
+                    backoff = min(backoff * 2, 240)
+
+        self._auto_sync_thread = threading.Thread(
+            target=worker,
+            name="PharmaAuditDesktopSync",
+            daemon=True,
+        )
+        self._auto_sync_thread.start()
 
     def sync_now(self, cloud_base_url: str, device_id: str, pharmacy_id: int, last_sync_timestamp: str = "") -> dict:
         from urllib.error import HTTPError

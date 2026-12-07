@@ -13,6 +13,7 @@
     "putSnapshot",
     "clearTenant",
     "getPendingSalesCount",
+    "commitOfflineSale",
   ];
 
   function normalizePharmacyId(value) {
@@ -435,6 +436,19 @@
         return 0;
       }
       return Number(await this._call("getPendingSalesCount", tenantId)) || 0;
+    }
+
+    async commitOfflineSale(pharmacyId, sale, batchUpdates) {
+      const tenantId = normalizePharmacyId(pharmacyId);
+      if (!tenantId || tenantId !== (await this.getActivePharmacyId())) {
+        throw new Error("Refusing to commit outside the active pharmacy");
+      }
+      return this._call(
+        "commitOfflineSale",
+        tenantId,
+        sale,
+        batchUpdates
+      );
     }
 
   }

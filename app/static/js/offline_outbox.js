@@ -139,7 +139,6 @@
         await this.adapter.commitOfflineSale(
           tenantId,
           {
-            ...entry.payload,
             ...entry,
             client_idempotency_key: entry.idempotency_key,
           },

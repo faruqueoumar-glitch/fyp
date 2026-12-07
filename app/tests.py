@@ -730,6 +730,45 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertEqual(expired_batch.quantity, 5)
 
 
+class WindowsDesktopVaultTests(TestCase):
+    def test_native_vault_persists_partitioned_snapshot_and_outbox(self):
+        import tempfile
+        from pathlib import Path
+        from desktop_app import DesktopNativeVault
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            vault = DesktopNativeVault(Path(temp_dir))
+            vault.set_active_pharmacy_id(42)
+            vault.put_snapshot(42, "MedicationBatch", [
+                {"uuid": "batch-1", "quantity": 10},
+            ])
+            vault.put_snapshot(42, "sync_outbox", [
+                {"sequence_number": 1, "idempotency_key": "sale-1"},
+            ])
+
+            self.assertEqual(vault.get_active_pharmacy_id(), "42")
+            self.assertEqual(
+                vault.get_snapshot(42, "MedicationBatch")[0]["quantity"],
+                10,
+            )
+            self.assertEqual(vault.get_pending_sales_count(42), 1)
+            vault.clear_tenant(42)
+            self.assertIsNone(vault.get_active_pharmacy_id())
+            self.assertIsNone(vault.get_snapshot(42, "sync_outbox"))
+
+    def test_installer_configuration_contains_persistence_and_shortcuts(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        iss = (root / "PharmaAuditOS.iss").read_text(encoding="utf-8")
+        build = (root / "build_desktop_windows.bat").read_text(encoding="utf-8")
+
+        self.assertIn("OutputBaseFilename=PharmaAuditOS_Setup", iss)
+        self.assertIn("{autodesktop}", iss)
+        self.assertIn("{autoprograms}", iss)
+        self.assertIn("PharmaAuditOS.iss", build)
+
+
 class SyncPushEndpointTests(TestCase):
     def setUp(self):
         self.pharmacy = Pharmacy.objects.create(

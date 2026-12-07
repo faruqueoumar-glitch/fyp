@@ -33,6 +33,19 @@ jobs:
         run: |
           pyinstaller --clean --noconfirm PharmaAuditOS.spec
 
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+
+      - name: Build PharmaAuditOS_Setup.exe
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" PharmaAuditOS.iss
+
+      - name: Upload Windows Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PharmaAuditOS-Setup-x64
+          path: dist\PharmaAuditOS_Setup.exe
+
       - name: Package Windows Client Bundle (.zip)
         run: |
           Compress-Archive -Path dist\PharmaAuditOS\* -DestinationPath PharmaAuditOS_Windows_x64.zip -Force
