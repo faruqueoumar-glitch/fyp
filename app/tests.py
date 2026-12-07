@@ -2,6 +2,7 @@ import json
 import math
 from decimal import Decimal
 from datetime import timedelta
+from django.core import signing
 from django.core.cache import cache
 from django.test import TestCase, Client, RequestFactory
 from django.urls import reverse
@@ -717,3 +718,83 @@ class SalesReceiptRenderingTests(TestCase):
         self.assertContains(response, 'Wholesale discount saved')
         self.assertContains(response, '₦10.00')
         self.assertContains(response, '₦100.00')
+
+
+class HybridSyncPullTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Sync Branch',
+            email='sync-branch@example.org',
+            address='Sync address',
+        )
+        with pharmacy_context(self.pharmacy.pk):
+            self.user = User.objects.create_user(
+                email='sync-pharmacist@example.org',
+                password='Password123!',
+                role='PHARMACIST',
+            )
+            self.section = PharmacySection.objects.create(
+                name='Dispensary',
+                code='DISP',
+            )
+            self.medication = Medication.objects.create(
+                name='Sync medicine',
+                sku='SYNC-MED-01',
+                section=self.section,
+            )
+            today = timezone.now().date()
+            self.batch = MedicationBatch.objects.create(
+                medication=self.medication,
+                batch_number='SYNC-BATCH-01',
+                initial_quantity=20,
+                quantity=20,
+                manufacture_date=today - timedelta(days=30),
+                expiry_date=today + timedelta(days=90),
+            )
+        self.client.force_login(self.user)
+
+    def test_pull_returns_branch_data_and_18_hour_capability_token(self):
+        response = self.client.get('/api/sync/pull/')
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['pharmacy_id'], self.pharmacy.pk)
+        self.assertEqual(body['records']['medication'][0]['uuid'], str(self.medication.uuid))
+        self.assertEqual(body['records']['medicationbatch'][0]['uuid'], str(self.batch.uuid))
+        self.assertEqual(
+            body['records']['medicationbatch'][0]['medication_uuid'],
+            str(self.medication.uuid),
+        )
+        self.assertEqual(body['records']['pharmacysection'][0]['uuid'], str(self.section.uuid))
+        self.assertEqual(body['branch_settings']['shop_name'], self.pharmacy.shop_name)
+        self.assertEqual(response['Cache-Control'], 'no-store')
+
+        claims = signing.loads(
+            body['capability_token'],
+            salt='app.offline-capabilities.v1',
+        )
+        self.assertEqual(claims['user_id'], self.user.pk)
+        self.assertEqual(claims['pharmacy_id'], self.pharmacy.pk)
+        self.assertEqual(claims['expires_at'] - claims['issued_at'], 18 * 60 * 60)
+        self.assertIn('dispense_stock', claims['capabilities'])
+
+    def test_pull_rejects_another_tenant_requested_by_client(self):
+        other_pharmacy = Pharmacy.objects.create(
+            shop_name='Other Branch',
+            email='other-sync-branch@example.org',
+            address='Other address',
+        )
+
+        response = self.client.get(
+            '/api/sync/pull/',
+            {'pharmacy_id': other_pharmacy.pk},
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_pull_requires_authenticated_user(self):
+        self.client.logout()
+
+        response = self.client.get('/api/sync/pull/')
+
+        self.assertEqual(response.status_code, 401)

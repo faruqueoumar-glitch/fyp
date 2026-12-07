@@ -165,3 +165,37 @@ python manage.py seed_stock --pharmacy-id <id>
 Tenant-aware default ORM managers scope reads, updates, and deletes to the active pharmacy and assign that pharmacy to new records. Related records are checked for matching pharmacy ownership. `all_objects` is an unscoped manager intended only for controlled cross-tenant operations such as global email uniqueness checks; do not use it in request handlers.
 
 There are no separate customer/patient or prescription tables in this codebase. Patient information is stored on `SalesTransaction`, so it is isolated with the sale.
+
+## Hybrid Offline Sync and Native Delivery Blueprint
+
+The hybrid design keeps Django/PostgreSQL as the authority for identity, tenant ownership, permissions, inventory, and immutable audit records. Offline storage is a device-side cache and pending-command queue, not a second authority for dispensing policy. Web access remains optional; installed desktop and Android clients must not depend on opening a public browser.
+
+### Phase 1: Branch-scoped bootstrap
+
+`GET /api/sync/pull/` requires an authenticated user and only returns data for that user's active pharmacy context. A requested `pharmacy_id` is treated as a consistency check, never as authorization. The response includes medication, medication batches, pharmacy sections, branch receipt settings, and an 18-hour HMAC-signed capability token. The token is signed with Django's `SECRET_KEY`, contains user/branch/role/capability claims and an expiry, and is returned with `Cache-Control: no-store`. Clients must treat it as a bearer credential and keep it in platform-secure storage; no signing secret is shipped to a client.
+
+The client storage contract should be implemented behind one `StorageAdapter` interface:
+
+* Windows and Android adapters use SQLite with every business row and query partitioned by `pharmacy_id`; tenant identity is bound to the authenticated account and cannot be changed by an offline command.
+* The browser adapter uses IndexedDB with pharmacy-qualified keys and validates the active pharmacy on every read and write.
+* All adapters use server-issued UUIDs for record identity and expose the same operations for bootstrap data, pending commands, and sync cursors. Switching accounts or branches must not expose another partition.
+
+The server-side pull endpoint and capability-token issuance are implemented. The platform-specific `StorageAdapter` implementations and native credential stores remain client work; no native packaging is claimed complete.
+
+### Phase 2: Offline dispensing
+
+Queue POS commands locally with UUIDv4 idempotency keys and render receipts from the committed local result. Offline validation must apply FEFO order and reject expired batches; a client-side check improves usability but does not replace server validation. Record each queued event in an append-only SHA-256 hash chain, including controlled-register activity. Do not edit or delete `StockAuditLedger` entries to reconcile an offline device.
+
+### Phase 3: Push, health, and reconciliation
+
+Push accepted commands through an authenticated sync endpoint inside `transaction.atomic()`. Verify capability-token signature, expiry, user, pharmacy, and required permission server-side; re-check current RBAC and batch availability before dispensing. Preserve `IdempotencyMiddleware`/transactional idempotency so a retry can acknowledge the original sale without charging or dispensing twice. Health heartbeats drive bounded exponential-backoff retries and the Online/Offline/Pending-Sync badge. Stock conflicts are reconciled on the server and escalated to authorized administrators; clients never resolve negative stock by silently overwriting server quantities.
+
+### Phase 4: Security and behavior tests
+
+Automated sync tests should cover duplicate retries, tampered hash-chain entries, expired-batch rejection, capability expiry/permission changes, and requests attempting to read or write another pharmacy. Test audit append-only behavior and controlled-register visibility independently of client UI.
+
+### Phases 5 and 6: Installable clients
+
+The Windows deliverable is a native shell around the shared client, packaged as `PharmaAuditOS_Setup.exe` with per-user SQLite under `%LOCALAPPDATA%\\PharmaAuditOS`, shortcuts, a background sync worker, and native receipt printing. Choose either Tauri v2 or Electron as the shell before packaging; do not make the executable a browser shortcut.
+
+The Android deliverable is a Capacitor application with native SQLite, WorkManager sync, camera barcode scanning, and Bluetooth ESC/POS printing, built as `PharmaAuditOS.apk`. Signing keys belong in the release build environment, not the repository. The web client remains an optional PWA using pharmacy-partitioned IndexedDB. All three clients share the sync contract and retain the same server-side tenant, RBAC, FEFO, idempotency, and audit enforcement.

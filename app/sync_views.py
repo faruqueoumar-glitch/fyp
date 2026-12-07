@@ -2,6 +2,7 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from django.core.exceptions import PermissionDenied
+from django.core import signing
 from django.db import transaction as db_transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -11,10 +12,11 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from .models import (
-    CustomUser, Medication, MedicationBatch, Pharmacy,
+    CustomUser, Medication, MedicationBatch, Pharmacy, PharmacySection,
+    ROLE_PERMISSIONS,
     SalesTransaction, SalesTransactionItem, StockAuditLedger,
 )
-from .tenancy import pharmacy_context
+from .tenancy import get_current_pharmacy_id, pharmacy_context
 
 
 def json_body_decode(body):
@@ -27,18 +29,40 @@ def json_body_decode(body):
 
 
 def _resolve_pharmacy_id(request, payload=None):
-    pid = None
-    with pharmacy_context():
-        pid = pharmacy_context.get_current_pharmacy_id()
-    if not pid and payload:
-        pid = payload.get("pharmacy_id")
-    if not pid:
-        pid = request.GET.get("pharmacy_id") or request.headers.get("X-Pharmacy-ID")
+    user = getattr(request, "user", None)
+    if not user or not user.is_authenticated:
+        return None
+
+    user_pharmacy_id = getattr(user, "pharmacy_id", None)
+    request_pharmacy_id = getattr(request, "pharmacy_id", get_current_pharmacy_id())
+    if user_pharmacy_id:
+        if request_pharmacy_id is not None and request_pharmacy_id != user_pharmacy_id:
+            return None
+        if hasattr(request, "pharmacy_id") and request_pharmacy_id is None:
+            return None
+        authorized_pharmacy_id = user_pharmacy_id
+    elif user.is_superuser:
+        authorized_pharmacy_id = request_pharmacy_id
+    else:
+        return None
+
+    requested_pharmacy_id = None
+    if payload and payload.get("pharmacy_id") is not None:
+        requested_pharmacy_id = payload.get("pharmacy_id")
+    if requested_pharmacy_id is None:
+        requested_pharmacy_id = (
+            request.GET.get("pharmacy_id")
+            or request.headers.get("X-Pharmacy-ID")
+        )
     try:
-        pid = int(pid) if pid else None
+        authorized_pharmacy_id = int(authorized_pharmacy_id)
+        if requested_pharmacy_id is not None:
+            requested_pharmacy_id = int(requested_pharmacy_id)
     except (TypeError, ValueError):
-        pid = None
-    return pid if pid and pid > 0 else None
+        return None
+    if requested_pharmacy_id is not None and requested_pharmacy_id != authorized_pharmacy_id:
+        return None
+    return authorized_pharmacy_id if authorized_pharmacy_id > 0 else None
 
 
 def _parse_ts(ts_str):
@@ -212,14 +236,18 @@ class SyncPullView(View):
     """GET /api/sync/pull/?pharmacy_id=<id>&last_sync_timestamp=<iso>"""
 
     def get(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return JsonResponse({"error": "Authentication required"}, status=401)
+
         pharmacy_id = _resolve_pharmacy_id(request)
         if not pharmacy_id:
-            return JsonResponse({"records": {}, "pharmacy_id": None})
+            return JsonResponse({"error": "No authorized pharmacy context"}, status=403)
 
         since = _parse_ts(request.GET.get("last_sync_timestamp", ""))
         records = {
             "medication": [],
             "medicationbatch": [],
+            "pharmacysection": [],
             "salestransaction": [],
             "stockauditedger": [],
         }
@@ -243,6 +271,14 @@ class SyncPullView(View):
                 item["medication_uuid"] = str(row["medication__uuid"]) if row.get("medication__uuid") else None
                 records["medicationbatch"].append(item)
 
+            section_qs = PharmacySection.objects.filter(pharmacy_id=pharmacy_id)
+            if since:
+                section_qs = section_qs.filter(created_at__gt=since)
+            for row in section_qs.values("uuid", "name", "code", "description", "created_at"):
+                records["pharmacysection"].append(
+                    {k: _serialize_val(v) for k, v in row.items()}
+                )
+
             tx_fields = ["uuid"] + [f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP]
             tx_qs = SalesTransaction.objects.filter(pharmacy_id=pharmacy_id)
             if since:
@@ -256,11 +292,51 @@ class SyncPullView(View):
             for a in audit_qs.values("transaction_id", "action_type", "affected_entity", "entity_pk", "timestamp", "user_identity")[:200]:
                 records["stockauditedger"].append({k: _serialize_val(v) for k, v in a.items()})
 
-        return JsonResponse({
+            pharmacy = Pharmacy.objects.get(pk=pharmacy_id)
+            branch_settings = {
+                "shop_name": pharmacy.shop_name,
+                "branch_code": pharmacy.branch_code,
+                "address": pharmacy.address,
+                "phone_number": pharmacy.phone_number,
+                "contact_phone": pharmacy.contact_phone,
+                "pcn_license_no": pharmacy.pcn_license_no,
+                "pcn_license_number": pharmacy.pcn_license_number,
+                "authenticity_statement": pharmacy.authenticity_statement,
+                "logo_data": pharmacy.logo_data,
+            }
+
+        issued_at = int(timezone.now().timestamp())
+        capabilities = sorted({
+            permission
+            for permissions in ROLE_PERMISSIONS.values()
+            for permission in permissions
+            if request.user.has_permission(permission)
+        })
+        capability_token = signing.dumps(
+            {
+                "version": 1,
+                "user_id": request.user.pk,
+                "pharmacy_id": pharmacy_id,
+                "role": request.user.role,
+                "is_admin": bool(request.user.is_admin),
+                "is_superuser": bool(request.user.is_superuser),
+                "capabilities": capabilities,
+                "issued_at": issued_at,
+                "expires_at": issued_at + 18 * 60 * 60,
+            },
+            salt="app.offline-capabilities.v1",
+        )
+
+        response = JsonResponse({
             "records": records,
+            "branch_settings": branch_settings,
+            "capability_token": capability_token,
+            "capability_token_expires_at": issued_at + 18 * 60 * 60,
             "pharmacy_id": pharmacy_id,
             "server_timestamp": timezone.now().isoformat(),
         })
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 @method_decorator(csrf_exempt, name="dispatch")
