@@ -730,6 +730,59 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertEqual(expired_batch.quantity, 5)
 
 
+class AndroidStandaloneConfigTests(TestCase):
+    def test_manifest_contains_standalone_bridge_permissions_and_print_support(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        manifest = (root / "android_app" / "app" / "src" / "main" / "AndroidManifest.xml").read_text(
+            encoding="utf-8"
+        )
+        activity = (root / "android_app" / "app" / "src" / "main" / "java" / "com" / "pharmaaudit" / "os" / "MainActivity.kt").read_text(
+            encoding="utf-8"
+        )
+        pos_template = (root / "app" / "templates" / "inventory" / "fefo_dispense.html").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("android.permission.INTERNET", manifest)
+        self.assertIn("android.permission.BLUETOOTH_CONNECT", manifest)
+        self.assertIn("addJavascriptInterface", activity)
+        self.assertIn("PharmaAuditNativeBridge", activity)
+        self.assertIn("PrintManager", activity)
+        self.assertIn("ConnectivityManager", activity)
+        self.assertIn("PharmaAuditAndroid", pos_template)
+        self.assertIn("printEscPos", pos_template)
+
+    def test_android_vault_exists_and_uses_tenant_partitioned_sqlite(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        vault = (root / "android_app" / "app" / "src" / "main" / "java" / "com" / "pharmaaudit" / "os" / "AndroidVault.kt").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("pharmaaudit-vault.sqlite3", vault)
+        self.assertIn("sync_outbox", vault)
+        self.assertIn("MedicationBatch", vault)
+        self.assertIn("commitOfflineSale", vault)
+
+    def test_android_ci_and_gradle_build_standalone_apk(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        gradle = (root / "android_app" / "app" / "build.gradle").read_text(
+            encoding="utf-8"
+        )
+        workflow = (root / ".github" / "workflows" / "build-android.yml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("com.chaquo.python", gradle)
+        self.assertIn("androidx.webkit:webkit", gradle)
+        self.assertIn("PharmaAuditOS.apk", workflow)
+        self.assertIn("assembleDebug", workflow)
+
+
 class WindowsDesktopVaultTests(TestCase):
     def test_native_vault_persists_partitioned_snapshot_and_outbox(self):
         import tempfile

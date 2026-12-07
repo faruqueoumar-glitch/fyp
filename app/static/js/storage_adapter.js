@@ -396,7 +396,39 @@
       if (typeof this.bridge[method] !== "function") {
         throw new Error(`Native SQLite bridge does not implement ${method}`);
       }
-      return this.bridge[method](...args);
+      const result =
+        typeof this.bridge.platform === "function" &&
+        this.bridge.platform() === "android"
+          ? this.bridge[method](...args.map((value, index) => {
+              if (method === "putSnapshot" && index === 2) {
+                return JSON.stringify(value);
+              }
+              if (method === "commitOfflineSale" && index === 1) {
+                return JSON.stringify(value);
+              }
+              if (method === "commitOfflineSale" && index === 2) {
+                return JSON.stringify(value);
+              }
+              return value;
+            }))
+          : this.bridge[method](...args);
+      if (typeof result === "string") {
+        const trimmed = result.trim();
+        if (
+          (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+          (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+          trimmed === "true" ||
+          trimmed === "false" ||
+          /^-?\d+(?:\.\d+)?$/.test(trimmed)
+        ) {
+          try {
+            return JSON.parse(trimmed);
+          } catch (_) {
+            return result;
+          }
+        }
+      }
+      return result;
     }
 
     async getActivePharmacyId() {
