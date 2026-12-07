@@ -6,6 +6,14 @@
   const ENTRY_STORE = "entries";
   const META_STORE = "metadata";
   const ACTIVE_TENANT_KEY = "active_pharmacy_id";
+  const NATIVE_BRIDGE_METHODS = [
+    "getActivePharmacyId",
+    "setActivePharmacyId",
+    "getSnapshot",
+    "putSnapshot",
+    "clearTenant",
+    "getPendingSalesCount",
+  ];
 
   function normalizePharmacyId(value) {
     const id = Number(value);
@@ -36,8 +44,12 @@
       throw new Error("clearTenant must be implemented");
     }
 
-    async getPendingCount() {
-      throw new Error("getPendingCount must be implemented");
+    async getPendingSalesCount() {
+      throw new Error("getPendingSalesCount must be implemented");
+    }
+
+    async getPendingCount(pharmacyId) {
+      return this.getPendingSalesCount(pharmacyId);
     }
 
     async activateTenant(pharmacyId) {
@@ -177,7 +189,7 @@
       });
     }
 
-    async getPendingCount(pharmacyId) {
+    async getPendingSalesCount(pharmacyId) {
       const tenantId = normalizePharmacyId(pharmacyId);
       if (!tenantId || tenantId !== (await this.getActivePharmacyId())) {
         return 0;
@@ -197,7 +209,22 @@
             return;
           }
           if (cursor.value.key === "outbox" && Array.isArray(cursor.value.value)) {
-            count = cursor.value.value.length;
+            count += cursor.value.value.filter((entry) => {
+              const entryType = [
+                entry?.type,
+                entry?.entity,
+                entry?.model,
+                entry?.record_type,
+              ]
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase();
+              return (
+                entryType.includes("sale") ||
+                entryType.includes("transaction") ||
+                Boolean(entry?.transaction_ref || entry?.sales_transaction_uuid)
+              );
+            }).length;
           }
           cursor.continue();
         };
@@ -209,6 +236,17 @@
   class NativeSQLiteBridgeAdapter extends StorageAdapter {
     constructor(bridge) {
       super();
+      if (!bridge || typeof bridge !== "object") {
+        throw new Error("Native SQLite bridge must be an object");
+      }
+      const missingMethods = NATIVE_BRIDGE_METHODS.filter(
+        (method) => typeof bridge[method] !== "function"
+      );
+      if (missingMethods.length) {
+        throw new Error(
+          `Native SQLite bridge is incomplete: ${missingMethods.join(", ")}`
+        );
+      }
       this.bridge = bridge;
     }
 
@@ -250,12 +288,12 @@
       }
     }
 
-    async getPendingCount(pharmacyId) {
+    async getPendingSalesCount(pharmacyId) {
       const tenantId = normalizePharmacyId(pharmacyId);
       if (!tenantId || tenantId !== (await this.getActivePharmacyId())) {
         return 0;
       }
-      return Number(await this._call("getPendingCount", tenantId)) || 0;
+      return Number(await this._call("getPendingSalesCount", tenantId)) || 0;
     }
   }
 

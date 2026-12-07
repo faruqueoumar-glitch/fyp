@@ -13,6 +13,7 @@
   );
   let cloudAvailable = false;
   let syncing = false;
+  let heartbeatRunning = false;
 
   function displayStatus(label, colors) {
     statusText.textContent = label;
@@ -39,7 +40,7 @@
       },
     },
     syncing: (count) => ({
-      label: `SYNCING ${count} PENDING...`,
+      label: `SYNCING ${count} PENDING SALES...`,
       colors: {
         background: "#e0f2fe",
         foreground: "#075985",
@@ -83,7 +84,12 @@
       syncButton.disabled = true;
     }
     try {
-      setState("syncing", 0);
+      const pendingSales = pharmacyId
+        ? await global.PharmaAuditOfflineVault.adapter.getPendingSalesCount(
+            pharmacyId
+          )
+        : 0;
+      setState("syncing", pendingSales);
       let nativeOffline = false;
       const desktopSync =
         global.pywebview?.api && global.pywebview.api.sync_now;
@@ -139,7 +145,11 @@
       setState("offline");
       return;
     }
+    if (heartbeatRunning) {
+      return;
+    }
 
+    heartbeatRunning = true;
     try {
       const response = await fetch(`/healthz/?_=${Date.now()}`, {
         credentials: "same-origin",
@@ -156,6 +166,8 @@
       cloudAvailable = false;
       console.warn("PharmaAudit heartbeat failed:", error);
       setState("offline");
+    } finally {
+      heartbeatRunning = false;
     }
   }
 

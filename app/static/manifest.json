@@ -1,10 +1,19 @@
 {
   "name": "PharmaAudit OS",
   "short_name": "PharmaAudit",
+  "id": "/",
   "description": "Pharmacy Inventory and Audit Management System",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f8fafc",
-  "theme_color": "#0f172a"
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/static/img/pharmaaudit-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }
