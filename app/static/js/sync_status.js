@@ -15,6 +15,8 @@
   let statusReady = false;
   let syncing = false;
   let heartbeatRunning = false;
+  let backoffDelayMs = 15000;
+  let backoffTimer = null;
 
   function displayStatus(label, colors) {
     statusText.textContent = label;
@@ -88,11 +90,7 @@
       syncButton.disabled = true;
     }
     try {
-      const pendingSales = pharmacyId
-        ? await global.PharmaAuditOfflineVault.adapter.getPendingSalesCount(
-            pharmacyId
-          )
-        : 0;
+      const pendingSales = await getPendingCount();
       setState("syncing", pendingSales);
       let nativeOffline = false;
       const desktopSync =
@@ -128,6 +126,44 @@
         }
       }
 
+      const pendingEntries =
+        global.PharmaAuditOfflineOutbox
+          ? await global.PharmaAuditOfflineOutbox.listPending(pharmacyId)
+          : [];
+      if (pendingEntries.length > 0) {
+        setState("syncing", pendingEntries.length);
+        const pushResponse = await fetch("/api/sync/push/", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Pharmacy-ID": String(pharmacyId),
+          },
+          body: JSON.stringify({
+            device_id: syncButton?.dataset.deviceId || "device-local",
+            pharmacy_id: Number(pharmacyId),
+            sync_outbox: await (
+              global.PharmaAuditOfflineOutbox
+                ? global.PharmaAuditOfflineOutbox.list(pharmacyId)
+                : Promise.resolve([])
+            ),
+          }),
+        });
+        const pushPayload = await pushResponse.json();
+        if (!pushResponse.ok) {
+          throw new Error(pushPayload.error || `Cloud push failed with HTTP ${pushResponse.status}`);
+        }
+        const acknowledged = pushPayload.acked_idempotency_keys || [];
+        if (acknowledged.length && global.PharmaAuditOfflineOutbox) {
+          await global.PharmaAuditOfflineOutbox.markSynced(
+            pharmacyId,
+            acknowledged
+          );
+        }
+      }
+
       const response = await fetch(
         `/api/sync/pull/?pharmacy_id=${encodeURIComponent(pharmacyId)}`,
         {
@@ -143,6 +179,7 @@
       await global.PharmaAuditOfflineVault.savePullResponse(payload, pharmacyId);
       cloudAvailable = !nativeOffline;
       const pendingCount = await getPendingCount();
+      backoffDelayMs = 15000;
       setState(
         nativeOffline ? "offline" : pendingCount ? "syncing" : "online",
         pendingCount
@@ -151,6 +188,11 @@
       cloudAvailable = false;
       console.error("PharmaAudit sync failed:", error);
       setState(navigator.onLine ? "unavailable" : "offline");
+      backoffDelayMs = Math.min(backoffDelayMs * 2, 240000);
+      if (backoffTimer) {
+        global.clearTimeout(backoffTimer);
+      }
+      backoffTimer = global.setTimeout(syncNow, backoffDelayMs);
     } finally {
       syncing = false;
       statusReady = true;
@@ -239,6 +281,23 @@
     statusReady = true;
     setState("offline");
   });
+
+  if (global.navigator?.serviceWorker) {
+    global.navigator.serviceWorker.ready
+      .then((registration) => {
+        if (registration?.sync) {
+          return registration.sync.register("pharmaaudit-outbox-sync");
+        }
+      })
+      .catch((error) =>
+        console.warn("Could not register background outbox sync:", error)
+      );
+    global.navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data?.type === "PHARMAAUDIT_OUTBOX_SYNC") {
+        syncNow();
+      }
+    });
+  }
 
   initialize();
   global.setInterval(heartbeat, 15000);

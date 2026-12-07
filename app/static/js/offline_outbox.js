@@ -53,7 +53,7 @@
     }
 
     async getPendingCount(pharmacyId) {
-      return this.adapter.getPendingSalesCount(pharmacyId);
+      return (await this.listPending(pharmacyId)).length;
     }
 
     async list(pharmacyId) {
@@ -69,6 +69,24 @@
         (await this.adapter.getSnapshot(tenantId, STORAGE_KEY)) ||
         (await this.adapter.getSnapshot(tenantId, "outbox"));
       return Array.isArray(entries) ? entries.map((entry) => Object.freeze({ ...entry })) : [];
+    }
+
+    async _readAcknowledgements(pharmacyId) {
+      const tenantId = global.PharmaAuditStorage.normalizePharmacyId(pharmacyId);
+      if (!tenantId) {
+        return [];
+      }
+      const saved = await this.adapter.getSnapshot(tenantId, "sync_outbox_acked");
+      return Array.isArray(saved) ? saved : [];
+    }
+
+    async listPending(pharmacyId) {
+      const entries = await this.list(pharmacyId);
+      const acknowledged = await this._readAcknowledgements(pharmacyId);
+      const acknowledgedKeys = new Set(acknowledged);
+      return entries.filter(
+        (entry) => !acknowledgedKeys.has(entry.idempotency_key)
+      );
     }
 
     async _readSequence(pharmacyId) {
@@ -188,6 +206,26 @@
       return true;
     }
 
+    async markSynced(pharmacyId, idempotencyKeys) {
+      const tenantId = global.PharmaAuditStorage.normalizePharmacyId(pharmacyId);
+      if (!tenantId || tenantId !== (await this.adapter.getActivePharmacyId())) {
+        throw new Error("Cannot acknowledge outbox entries for another pharmacy");
+      }
+      if (!Array.isArray(idempotencyKeys) || idempotencyKeys.length === 0) {
+        return [];
+      }
+      const acknowledged = await this._readAcknowledgements(tenantId);
+      const nextAcknowledgements = Array.from(
+        new Set(acknowledged.concat(idempotencyKeys.map(String)))
+      );
+      await this.adapter.putSnapshot(
+        tenantId,
+        "sync_outbox_acked",
+        nextAcknowledgements
+      );
+      return nextAcknowledgements;
+    }
+
     async clearPendingCount() {
       throw new Error("Unsynced outbox items cannot be edited or deleted");
     }
@@ -201,7 +239,10 @@
     appendOfflineSale: (pharmacyId, sale, batchUpdates, options) =>
       outbox.appendOfflineSale(pharmacyId, sale, batchUpdates, options),
     list: (pharmacyId) => outbox.list(pharmacyId),
+    listPending: (pharmacyId) => outbox.listPending(pharmacyId),
     getPendingCount: (pharmacyId) => outbox.getPendingCount(pharmacyId),
+    markSynced: (pharmacyId, idempotencyKeys) =>
+      outbox.markSynced(pharmacyId, idempotencyKeys),
     verifyEntries: (entries) => outbox.verifyEntries(entries),
   });
 })(window);

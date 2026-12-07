@@ -729,6 +729,127 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertEqual(expired_batch.quantity, 5)
 
 
+class SyncPushEndpointTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Push Test Pharmacy',
+            email='push@example.org',
+            address='Push address',
+            activation_status='ACTIVE',
+        )
+        cache.delete(f'active_pharmacy_obj_{self.pharmacy.pk}')
+        with pharmacy_context(self.pharmacy.pk):
+            self.user = User.objects.create_user(
+                email='push-admin@example.org',
+                password='Password123!',
+                role='ADMIN',
+            )
+            self.medication = Medication.objects.create(
+                name='Push Medicine',
+                sku='PUSH-001',
+                unit='Tablets',
+                selling_price_per_unit=Decimal('25.00'),
+            )
+            today = timezone.now().date()
+            self.batch = MedicationBatch.objects.create(
+                medication=self.medication,
+                batch_number='PUSH-BATCH',
+                initial_quantity=20,
+                quantity=20,
+                manufacture_date=today - timedelta(days=30),
+                expiry_date=today + timedelta(days=30),
+            )
+        self.client.force_login(self.user)
+
+    def _sale_outbox(self):
+        import uuid
+        sale_id = str(uuid.uuid4())
+        payload = {
+            'uuid': sale_id,
+            'client_idempotency_key': sale_id,
+            'transaction_ref': f'SALE-OFFLINE-{sale_id[:8]}',
+            'patient_info': 'Push Patient',
+            'patient_id_or_phone': '08000000000',
+            'payment_method': 'CASH',
+            'buyer_type': 'RETAIL',
+            'items': [{
+                'medication_uuid': str(self.medication.uuid),
+                'name': self.medication.name,
+                'sku': self.medication.sku,
+                'unit': self.medication.unit,
+                'drug_schedule': 'OTC',
+                'pack_tier': 'UNIT',
+                'pack_quantity': 2,
+                'pack_price_naira': '25.00',
+                'retail_unit_price_naira': '25.00',
+                'unit_price': '25.00',
+                'quantity_sold': 2,
+                'subtotal': '50.00',
+                'discount_amount_naira': '0.00',
+            }],
+            'total_amount_naira': '50.00',
+            'discount_amount_naira': '0.00',
+        }
+        from app.offline_chain import calculate_chain_hash
+        entry = {
+            'sequence_number': 1,
+            'device_id': 'PUSH-TEST-DEVICE',
+            'pharmacy_id': str(self.pharmacy.pk),
+            'user_id': str(self.user.pk),
+            'timestamp_utc': timezone.now().isoformat(),
+            'idempotency_key': sale_id,
+            'event_type': 'OFFLINE_POS_SALE',
+            'payload': payload,
+            'prev_hash': '0' * 64,
+            'curr_hash': calculate_chain_hash('0' * 64, payload),
+        }
+        return sale_id, [entry]
+
+    def _post_push(self, outbox, pharmacy_id=None):
+        return self.client.post(
+            '/api/sync/push/',
+            data=json.dumps({
+                'device_id': 'PUSH-TEST-DEVICE',
+                'pharmacy_id': pharmacy_id or self.pharmacy.pk,
+                'sync_outbox': outbox,
+                'tables': {},
+            }),
+            content_type='application/json',
+        )
+
+    def test_push_replays_sale_idempotently_and_decrements_stock_once(self):
+        sale_id, outbox = self._sale_outbox()
+
+        first = self._post_push(outbox)
+        second = self._post_push(outbox)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertIn(sale_id, second.json()['replayed_idempotency_keys'])
+        with pharmacy_context(self.pharmacy.pk):
+            self.assertEqual(
+                SalesTransaction.objects.filter(uuid=sale_id).count(),
+                1,
+            )
+            self.batch.refresh_from_db()
+            self.assertEqual(self.batch.quantity, 18)
+
+    def test_push_tenant_isolation_rejects_another_pharmacy(self):
+        other = Pharmacy.objects.create(
+            shop_name='Other Push Pharmacy',
+            email='other-push@example.org',
+            address='Other address',
+        )
+        sale_id, outbox = self._sale_outbox()
+        outbox[0]['payload']['uuid'] = sale_id
+
+        response = self._post_push(outbox, pharmacy_id=other.pk)
+
+        self.assertIn(response.status_code, (400, 403))
+        with pharmacy_context(other.pk):
+            self.assertEqual(SalesTransaction.objects.count(), 0)
+
+
 class OfflineOutboxChainTests(TestCase):
     def setUp(self):
         self.pharmacy = Pharmacy.objects.create(

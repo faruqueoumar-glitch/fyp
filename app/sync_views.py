@@ -1,8 +1,10 @@
 import json
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from django.core.exceptions import PermissionDenied
 from django.core import signing
+from django.contrib.auth.decorators import login_required
 from django.db import transaction as db_transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -10,6 +12,7 @@ from django.utils.dateparse import parse_date, parse_datetime
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 
 from .models import (
     CustomUser, Medication, MedicationBatch, Pharmacy, PharmacySection,
@@ -92,9 +95,11 @@ TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
 
 
 @method_decorator(csrf_exempt, name="dispatch")
+@method_decorator(login_required, name="dispatch")
 class SyncPushView(View):
     """POST /api/sync/push/"""
 
+    @method_decorator(require_POST)
     def post(self, request, *args, **kwargs):
         payload = json_body_decode(request.body)
         if not isinstance(payload, dict):
@@ -123,8 +128,35 @@ class SyncPushView(View):
 
         audit_entries = []
         acked = {"medication": [], "medicationbatch": [], "salestransaction": []}
+        acked_idempotency_keys = []
+        replayed_idempotency_keys = []
 
         with pharmacy_context(pharmacy_id), db_transaction.atomic():
+            for event in sorted(
+                (
+                    event for event in sync_outbox
+                    if isinstance(event, dict)
+                ),
+                key=lambda event: (
+                    int(event.get("sequence_number") or 0),
+                    str(event.get("timestamp_utc") or ""),
+                ),
+            ):
+                key = str(event.get("idempotency_key") or "")
+                if not key:
+                    raise ValueError("Outbox event idempotency_key is required")
+                event_type = str(event.get("event_type") or "")
+                replayed = self._process_outbox_event(
+                    event,
+                    pharmacy_id,
+                    device_id,
+                    request,
+                    audit_entries,
+                )
+                acked_idempotency_keys.append(key)
+                if replayed:
+                    replayed_idempotency_keys.append(key)
+
             for rec in tables.get("medication", []):
                 uid = self._sync_medication(rec, pharmacy_id, device_id, audit_entries)
                 if uid:
@@ -157,10 +189,253 @@ class SyncPushView(View):
             "audit_entries_created": len(audit_entries),
             "acked": acked,
             "acked_uuids": acked["salestransaction"],
+            "acked_idempotency_keys": acked_idempotency_keys,
+            "replayed_idempotency_keys": replayed_idempotency_keys,
             "device_id": device_id,
             "pharmacy_id": pharmacy_id,
             "server_timestamp": timezone.now().isoformat(),
         })
+
+    def _process_outbox_event(self, event, pharmacy_id, device_id, request, audit_entries):
+        event_type = str(event.get("event_type") or "")
+        idempotency_key = str(event.get("idempotency_key") or "")
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+
+        if event_type == "OFFLINE_POS_SALE":
+            sale_uuid = str(payload.get("uuid") or payload.get("client_idempotency_key") or idempotency_key)
+            try:
+                sale_uuid_obj = uuid.UUID(sale_uuid)
+            except (ValueError, TypeError, AttributeError):
+                return False
+
+            existing = SalesTransaction.objects.filter(uuid=sale_uuid_obj, pharmacy_id=pharmacy_id).first()
+            if existing:
+                return True
+
+            items = payload.get("items") if isinstance(payload.get("items"), list) else []
+            if not items:
+                raise ValueError("Offline POS sale payload has no items")
+
+            regulated = [
+                item for item in items
+                if str(item.get("drug_schedule") or item.get("schedule") or "").upper() in ("POM", "CONTROLLED")
+            ]
+            patient_info = str(payload.get("patient_info") or "").strip()
+            patient_id = str(payload.get("patient_id_or_phone") or "").strip()
+            prescriber_name = str(payload.get("prescriber_name") or "").strip()
+            prescriber_reg_no = str(payload.get("prescriber_reg_no") or "").strip()
+            if regulated and (
+                not patient_info or not patient_id or not prescriber_name or not prescriber_reg_no
+            ):
+                raise ValueError("Controlled offline sale missing PCN compliance fields")
+
+            pharmacist = request.user if request.user.is_authenticated else None
+            payment_method = str(payload.get("payment_method") or "CASH").strip()
+            if payment_method == "POS":
+                payment_method = "POS_CARD"
+            if payment_method not in dict(SalesTransaction.PAYMENT_METHODS):
+                payment_method = "CASH"
+            buyer_type = str(payload.get("buyer_type") or "RETAIL").strip().upper()
+            if buyer_type not in ("RETAIL", "WHOLESALE"):
+                buyer_type = "RETAIL"
+
+            sales_tx = SalesTransaction.objects.create(
+                uuid=sale_uuid_obj,
+                pharmacy_id=pharmacy_id,
+                pharmacist=pharmacist,
+                transaction_ref=str(payload.get("transaction_ref") or f"SALE-{timezone.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"),
+                patient_info=patient_info,
+                patient_id_or_phone=patient_id,
+                prescriber_name=prescriber_name,
+                prescriber_reg_no=prescriber_reg_no,
+                health_facility=str(payload.get("health_facility") or "").strip(),
+                payment_method=payment_method,
+                buyer_type=buyer_type,
+                notes=str(payload.get("notes") or "").strip(),
+                is_synced=True,
+                device_id=device_id,
+                total_amount_naira=Decimal("0"),
+                discount_amount_naira=Decimal("0"),
+            )
+
+            total_amount = Decimal("0")
+            total_discount = Decimal("0")
+            today = timezone.now().date()
+
+            for item in items:
+                medication_uuid = str(item.get("medication_uuid") or "")
+                medication = Medication.objects.filter(uuid=medication_uuid, pharmacy_id=pharmacy_id).first()
+                if not medication:
+                    raise ValueError("Offline sale medication is not authorized for this pharmacy")
+
+                requested = int(item.get("quantity_sold") or 0)
+                if requested <= 0:
+                    raise ValueError("Offline sale quantity must be positive")
+
+                active_batches = list(
+                    MedicationBatch.objects.select_for_update().filter(
+                        pharmacy_id=pharmacy_id,
+                        medication=medication,
+                        quantity__gt=0,
+                        expiry_date__gt=today,
+                    ).order_by("expiry_date", "id")
+                )
+                available = sum(batch.quantity for batch in active_batches)
+                if requested > available:
+                    raise ValueError(
+                        f"Insufficient non-expired stock for {medication.name}: "
+                        f"available {available}, requested {requested}"
+                    )
+
+                remaining = requested
+                batch_details = []
+                before_stock = medication.current_stock
+                for batch in active_batches:
+                    if remaining <= 0:
+                        break
+                    deducted = min(batch.quantity, remaining)
+                    batch.quantity -= deducted
+                    batch.save(update_fields=["quantity", "updated_at"])
+                    remaining -= deducted
+                    batch_details.append({
+                        "batch_number": batch.batch_number,
+                        "expiry_date": str(batch.expiry_date),
+                        "deducted_qty": deducted,
+                    })
+
+                pack_quantity = int(item.get("pack_quantity") or 1)
+                if pack_quantity <= 0:
+                    raise ValueError("Offline sale pack quantity must be positive")
+                pack_tier = str(item.get("pack_tier") or "UNIT").upper()
+                if pack_tier not in ("UNIT", "SACHET", "CARTON"):
+                    pack_tier = "UNIT"
+                pack_price = Decimal(str(item.get("pack_price_naira") or item.get("pack_price") or "0"))
+                unit_price = Decimal(str(item.get("unit_price") or item.get("unit_price_naira") or "0"))
+                subtotal = pack_price * pack_quantity if pack_price > 0 else unit_price * requested
+                discount = Decimal(str(item.get("discount_amount_naira") or item.get("discount_saved") or "0"))
+                total_amount += subtotal
+                total_discount += discount
+
+                item_uuid = str(item.get("uuid") or uuid.uuid4())
+                try:
+                    item_uuid_obj = uuid.UUID(item_uuid)
+                except (ValueError, TypeError, AttributeError):
+                    item_uuid_obj = uuid.uuid4()
+
+                SalesTransactionItem.objects.update_or_create(
+                    uuid=item_uuid_obj,
+                    defaults={
+                        "pharmacy": sales_tx.pharmacy,
+                        "sales_transaction": sales_tx,
+                        "medication": medication,
+                        "buyer_type": buyer_type,
+                        "pack_tier": pack_tier,
+                        "pack_quantity": pack_quantity,
+                        "pack_price_naira": pack_price,
+                        "retail_unit_price_naira": Decimal(
+                            str(item.get("retail_unit_price_naira") or item.get("retail_unit_price") or "0")
+                        ),
+                        "discount_amount_naira": discount,
+                        "quantity_sold": requested,
+                        "unit_price_naira": unit_price,
+                        "subtotal_naira": subtotal,
+                        "device_id": device_id,
+                    },
+                )
+
+                after_stock = medication.current_stock
+                StockAuditLedger.objects.create(
+                    pharmacy_id=pharmacy_id,
+                    transaction_id=f"OUTBOX-{idempotency_key}-{medication.pk}",
+                    device_id=device_id,
+                    user_identity=request.user.email if request.user.is_authenticated else "offline-sync",
+                    action_type="DISPENSE_FEFO",
+                    affected_entity="Medication",
+                    entity_pk=str(medication.pk),
+                    before_data=json.dumps({"stock": before_stock}),
+                    after_data=json.dumps({
+                        "stock": after_stock,
+                        "dispensed_qty": requested,
+                        "batches": batch_details,
+                        "buyer_type": buyer_type,
+                        "outbox_idempotency_key": idempotency_key,
+                        "offline_sale_uuid": str(sale_uuid_obj),
+                    }),
+                    reason=f"Offline POS sale synced: {sales_tx.transaction_ref}",
+                )
+
+            sales_tx.total_amount_naira = total_amount
+            sales_tx.discount_amount_naira = total_discount
+            sales_tx.save(update_fields=[
+                "total_amount_naira",
+                "discount_amount_naira",
+                "is_synced",
+                "device_id",
+                "updated_at",
+            ])
+            return False
+
+        if event_type == "CONTROLLED_REGISTER_ENTRY":
+            sale_key = str(payload.get("sale_idempotency_key") or "")
+            if sale_key:
+                return SalesTransaction.objects.filter(uuid=sale_key, pharmacy_id=pharmacy_id).exists()
+            return True
+
+        if event_type == "STOCK_ADJUSTMENT":
+            transaction_id = f"OUTBOX-ADJUST-{idempotency_key}"
+            existing = StockAuditLedger.objects.filter(
+                pharmacy_id=pharmacy_id,
+                transaction_id=transaction_id,
+            ).first()
+            if existing:
+                return True
+
+            medication_id = int(payload.get("medication_id") or 0)
+            medication = Medication.objects.filter(id=medication_id, pharmacy_id=pharmacy_id).first()
+            if not medication:
+                raise ValueError("Stock adjustment medication is not authorized for this pharmacy")
+
+            with db_transaction.atomic():
+                medication = Medication.objects.select_for_update().get(
+                    id=medication.id,
+                    pharmacy_id=pharmacy_id,
+                )
+                actual_count = int(payload.get("actual_physical_count") or 0)
+                if actual_count < 0:
+                    raise ValueError("Stock adjustment physical count cannot be negative")
+                current = medication.current_stock
+                diff = actual_count - current
+                today = timezone.now().date()
+                if diff != 0:
+                    latest_batch = MedicationBatch.objects.select_for_update().filter(
+                        pharmacy_id=pharmacy_id,
+                        medication=medication,
+                        expiry_date__gt=today,
+                    ).order_by("expiry_date", "id").last()
+                    if latest_batch:
+                        latest_batch.quantity = max(0, latest_batch.quantity + diff)
+                        latest_batch.save(update_fields=["quantity", "updated_at"])
+
+                StockAuditLedger.objects.create(
+                    pharmacy_id=pharmacy_id,
+                    transaction_id=transaction_id,
+                    device_id=device_id,
+                    user_identity=request.user.email if request.user.is_authenticated else "offline-sync",
+                    action_type="STOCK_ADJUSTMENT",
+                    affected_entity="Medication",
+                    entity_pk=str(medication.pk),
+                    before_data=json.dumps({"system_stock": current}),
+                    after_data=json.dumps({
+                        "adjusted_stock": actual_count,
+                        "variance": diff,
+                        "reason": str(payload.get("reason") or ""),
+                        "outbox_idempotency_key": idempotency_key,
+                    }),
+                    reason=f"Offline stock adjustment synced: {payload.get('reason') or ''}",
+                )
+            return False
+
+        return False
 
     def _sync_medication(self, rec, pharmacy_id, device_id, audit_entries):
         uid = rec.get("uuid")

@@ -1,5 +1,6 @@
 const CACHE_NAME = 'pharmaudit-os-v2';
 const OFFLINE_URL = '/offline/';
+const SYNC_TAG = 'pharmaaudit-outbox-sync';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -24,7 +25,8 @@ self.addEventListener('fetch', (event) => {
   if (
     requestUrl.origin === self.location.origin &&
     (requestUrl.pathname === '/healthz/' ||
-      requestUrl.pathname === '/api/sync/pull/')
+      requestUrl.pathname === '/api/sync/pull/' ||
+      requestUrl.pathname === '/api/sync/push/')
   ) {
     event.respondWith(
       fetch(new Request(event.request, { cache: 'no-store' }))
@@ -37,4 +39,17 @@ self.addEventListener('fetch', (event) => {
       fetch(event.request).catch(() => caches.match(OFFLINE_URL))
     );
   }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag !== SYNC_TAG) return;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) =>
+      Promise.all(
+        clients.map((client) =>
+          client.postMessage({ type: 'PHARMAAUDIT_OUTBOX_SYNC' })
+        )
+      )
+    )
+  );
 });
