@@ -17,6 +17,12 @@ from app.models import (
 )
 from app.tenancy import pharmacy_context, without_pharmacy_context
 from app.views import calculate_abc_classification, _resolve_tier_pricing
+from app.offline_chain import (
+    calculate_chain_hash,
+    verify_outbox_chain,
+    verify_and_alert,
+    OfflineChainIntegrityError,
+)
 
 User = get_user_model()
 
@@ -721,6 +727,71 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertFalse(SalesTransaction.objects.exists())
         expired_batch.refresh_from_db()
         self.assertEqual(expired_batch.quantity, 5)
+
+
+class OfflineOutboxChainTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='Chain Test Pharmacy',
+            email='chain@example.org',
+            address='Chain address',
+            activation_status='ACTIVE',
+        )
+        with pharmacy_context(self.pharmacy.pk):
+            self.user = User.objects.create_user(
+                email='chain-admin@example.org',
+                password='Password123!',
+                role='ADMIN',
+            )
+
+    def _entry(self, sequence, payload, prev_hash):
+        curr_hash = calculate_chain_hash(prev_hash, payload)
+        return {
+            'sequence_number': sequence,
+            'device_id': 'test-device',
+            'pharmacy_id': str(self.pharmacy.pk),
+            'user_id': str(self.user.pk),
+            'timestamp_utc': timezone.now().isoformat(),
+            'idempotency_key': str(__import__('uuid').uuid4()),
+            'event_type': 'OFFLINE_POS_SALE',
+            'payload': payload,
+            'prev_hash': prev_hash,
+            'curr_hash': curr_hash,
+        }
+
+    def test_sha256_hash_chain_and_sequence(self):
+        first = self._entry(1, {'sale': 'one'}, '0' * 64)
+        second = self._entry(2, {'sale': 'two'}, first['curr_hash'])
+
+        self.assertTrue(
+            verify_outbox_chain([first, second], self.pharmacy.pk)
+        )
+
+    def test_sequence_gap_is_detected_and_creates_tamper_alert(self):
+        first = self._entry(1, {'sale': 'one'}, '0' * 64)
+        gap = self._entry(3, {'sale': 'three'}, first['curr_hash'])
+
+        with self.assertRaises(OfflineChainIntegrityError):
+            verify_outbox_chain([first, gap], self.pharmacy.pk)
+
+        result = verify_and_alert([first, gap], self.pharmacy.pk)
+        self.assertFalse(result['valid'])
+        self.assertIn('Sequence gap', result['error'])
+        with pharmacy_context(self.pharmacy.pk):
+            alert = StockAuditLedger.objects.filter(
+                action_type='CONFIG_CHANGE',
+                affected_entity='OfflineOutbox',
+            ).latest('timestamp')
+            self.assertIn('tamper_detected', alert.after_data)
+            self.assertIn('TAMPER ALERT', alert.reason)
+
+    def test_hash_tamper_is_detected_and_alerted(self):
+        entry = self._entry(1, {'sale': 'original'}, '0' * 64)
+        entry['payload'] = {'sale': 'tampered'}
+
+        result = verify_and_alert([entry], self.pharmacy.pk)
+        self.assertFalse(result['valid'])
+        self.assertIn('curr_hash mismatch', result['error'])
 
 
 class SalesReceiptRenderingTests(TestCase):

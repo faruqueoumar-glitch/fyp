@@ -109,6 +109,18 @@ class SyncPushView(View):
         if not pharmacy_id:
             return JsonResponse({"error": "No pharmacy context"}, status=400)
 
+        sync_outbox = payload.get("sync_outbox", [])
+        if not isinstance(sync_outbox, list):
+            sync_outbox = []
+        if sync_outbox:
+            from .offline_chain import verify_and_alert
+            verification = verify_and_alert(sync_outbox, pharmacy_id, request)
+            if not verification["valid"]:
+                return JsonResponse({
+                    "status": "integrity_error",
+                    "error": verification["error"],
+                }, status=409)
+
         audit_entries = []
         acked = {"medication": [], "medicationbatch": [], "salestransaction": []}
 

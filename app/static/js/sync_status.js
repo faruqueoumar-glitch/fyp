@@ -68,6 +68,9 @@
     if (!pharmacyId) {
       return 0;
     }
+    if (global.PharmaAuditOfflineOutbox) {
+      return global.PharmaAuditOfflineOutbox.getPendingCount(pharmacyId);
+    }
     return global.PharmaAuditOfflineVault.getPendingCount(pharmacyId);
   }
 

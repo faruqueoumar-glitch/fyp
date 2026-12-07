@@ -104,7 +104,9 @@
           ...row,
         };
       });
-      const savedOutbox = await this.adapter.getSnapshot(tenantId, "outbox");
+      const savedOutbox =
+        (await this.adapter.getSnapshot(tenantId, "sync_outbox")) ||
+        (await this.adapter.getSnapshot(tenantId, "outbox"));
       const pendingDeductions = new Map();
       if (Array.isArray(savedOutbox)) {
         for (const sale of savedOutbox) {
@@ -362,10 +364,22 @@
         entity: "SalesTransaction",
         items: dispensedItems,
       };
-      await this.adapter.commitOfflineSale(
+      if (!global.PharmaAuditOfflineOutbox) {
+        throw new Error("The tamper-evident offline outbox is unavailable");
+      }
+      await global.PharmaAuditOfflineOutbox.appendOfflineSale(
         tenantId,
         saleToSave,
-        Array.from(batchUpdates.values())
+        Array.from(batchUpdates.values()),
+        {
+          device_id: "device-local",
+          user_id: String(
+            sale.user_id ||
+            (await this.getCapability(tenantId))?.user_id ||
+            "offline-user"
+          ),
+          idempotency_key: saleToSave.client_idempotency_key,
+        }
       );
       return saleToSave;
     }

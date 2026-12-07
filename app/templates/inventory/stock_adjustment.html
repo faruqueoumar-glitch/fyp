@@ -45,4 +45,57 @@
         </form>
     </div>
 </div>
+<script>
+(function () {
+    const form = document.querySelector('form[action="{% url 'stock_adjustment' %}"]');
+    if (!form) return;
+
+    form.addEventListener('submit', async function (event) {
+        const syncStatus = window.PharmaAuditSyncStatus;
+        if (
+            navigator.onLine &&
+            (!syncStatus?.isReady() || syncStatus.isCloudAvailable())
+        ) return;
+        event.preventDefault();
+        const pill = document.getElementById('syncPill');
+        const pharmacyId = pill?.dataset.pharmacyId;
+        if (!pharmacyId || !window.PharmaAuditOfflineOutbox) {
+            alert('Offline outbox storage is unavailable.');
+            return;
+        }
+        try {
+            const capability = await window.PharmaAuditOfflineVault.getCapability(pharmacyId);
+            if (
+                !capability?.capabilities?.includes('record_stock_adjustment')
+            ) {
+                throw new Error('Your offline capability does not authorize stock adjustments.');
+            }
+            const formData = new FormData(form);
+            const medicationId = formData.get('medication');
+            const actualCount = Number(formData.get('actual_physical_count'));
+            const reason = String(formData.get('reason') || '').trim();
+            if (!medicationId || !Number.isSafeInteger(actualCount) || actualCount < 0 || !reason) {
+                throw new Error('Medication, non-negative physical count, and audit reason are required.');
+            }
+            await window.PharmaAuditOfflineOutbox.append(
+                pharmacyId,
+                'STOCK_ADJUSTMENT',
+                {
+                    medication_id: Number(medicationId),
+                    actual_physical_count: actualCount,
+                    reason,
+                },
+                {
+                    device_id: 'device-local',
+                    user_id: String(capability.user_id),
+                }
+            );
+            alert('Offline stock adjustment saved to the tamper-evident outbox. Pending cloud sync.');
+            form.reset();
+        } catch (error) {
+            alert(error.message || 'Could not save the offline stock adjustment.');
+        }
+    });
+})();
+</script>
 {% endblock %}

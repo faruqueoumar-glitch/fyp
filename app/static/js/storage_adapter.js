@@ -221,23 +221,12 @@
             resolve(count);
             return;
           }
-          if (cursor.value.key === "outbox" && Array.isArray(cursor.value.value)) {
-            count += cursor.value.value.filter((entry) => {
-              const entryType = [
-                entry?.type,
-                entry?.entity,
-                entry?.model,
-                entry?.record_type,
-              ]
-                .filter(Boolean)
-                .join(" ")
-                .toLowerCase();
-              return (
-                entryType.includes("sale") ||
-                entryType.includes("transaction") ||
-                Boolean(entry?.transaction_ref || entry?.sales_transaction_uuid)
-              );
-            }).length;
+          if (
+            (cursor.value.key === "sync_outbox" ||
+              cursor.value.key === "outbox") &&
+            Array.isArray(cursor.value.value)
+          ) {
+            count += cursor.value.value.length;
           }
           cursor.continue();
         };
@@ -271,7 +260,7 @@
           .objectStore(META_STORE)
           .get(ACTIVE_TENANT_KEY);
         const batchesRequest = entries.get(this._entryId(tenantId, "MedicationBatch"));
-        const outboxRequest = entries.get(this._entryId(tenantId, "outbox"));
+        const outboxRequest = entries.get(this._entryId(tenantId, "sync_outbox"));
         let failure = null;
         let committedSale = null;
 
@@ -353,9 +342,9 @@
               updated_at: Date.now(),
             });
             entries.put({
-              id: this._entryId(tenantId, "outbox"),
+              id: this._entryId(tenantId, "sync_outbox"),
               pharmacy_id: tenantId,
-              key: "outbox",
+              key: "sync_outbox",
               value: outbox,
               updated_at: Date.now(),
             });

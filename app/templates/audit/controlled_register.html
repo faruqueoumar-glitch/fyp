@@ -88,7 +88,16 @@
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for item in entries %}
-                    <tr class="hover:bg-slate-50/80 transition">
+                    <tr
+                        class="hover:bg-slate-50/80 transition"
+                        data-controlled-entry="{{ item.uuid }}"
+                        data-transaction-ref="{{ item.sales_transaction.transaction_ref }}"
+                        data-medication-name="{{ item.medication.name|escape }}"
+                        data-schedule="{{ item.medication.drug_schedule }}"
+                        data-quantity="{{ item.quantity_sold }}"
+                        data-patient="{{ item.sales_transaction.patient_info|escape }}"
+                        data-prescriber="{{ item.sales_transaction.prescriber_name|escape }}"
+                    >
                         <td class="px-5 py-4 align-top">
                             <a href="{% url 'sales_receipt' item.sales_transaction.transaction_ref %}" class="font-mono font-black text-slate-900 hover:text-emerald-700 underline decoration-slate-300">
                                 {{ item.sales_transaction.transaction_ref }}
@@ -145,4 +154,42 @@
     </div>
 
 </div>
+<script>
+(function () {
+    const syncStatus = window.PharmaAuditSyncStatus;
+    if (
+        (navigator.onLine &&
+            (!syncStatus?.isReady() || syncStatus.isCloudAvailable())) ||
+        !window.PharmaAuditOfflineOutbox
+    ) return;
+    const pill = document.getElementById('syncPill');
+    const pharmacyId = pill?.dataset.pharmacyId;
+    if (!pharmacyId) return;
+
+    window.PharmaAuditOfflineVault.getCapability(pharmacyId).then(async (capability) => {
+        if (!capability?.capabilities?.includes('dispense_stock')) return;
+        const rows = document.querySelectorAll('[data-controlled-entry]');
+        for (const row of rows) {
+            await window.PharmaAuditOfflineOutbox.append(
+                pharmacyId,
+                'CONTROLLED_REGISTER_ENTRY',
+                {
+                    register_entry_uuid: row.dataset.controlledEntry,
+                    transaction_ref: row.dataset.transactionRef,
+                    medication_name: row.dataset.medicationName,
+                    schedule: row.dataset.schedule,
+                    quantity_sold: Number(row.dataset.quantity),
+                    patient_info: row.dataset.patient,
+                    prescriber_name: row.dataset.prescriber,
+                },
+                {
+                    device_id: 'device-local',
+                    user_id: String(capability.user_id),
+                    idempotency_key: row.dataset.controlledEntry,
+                }
+            );
+        }
+    }).catch(() => {});
+})();
+</script>
 {% endblock %}
