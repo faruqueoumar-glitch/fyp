@@ -12,6 +12,7 @@
     pill.dataset.pharmacyId
   );
   let cloudAvailable = false;
+  let statusReady = false;
   let syncing = false;
   let heartbeatRunning = false;
 
@@ -106,6 +107,22 @@
         } else if (result?.status !== "ok") {
           throw new Error(result?.error || "Desktop cloud sync failed");
         }
+      } else if (
+        global.location.hostname === "127.0.0.1" &&
+        global.location.port === "8765"
+      ) {
+        const cloudUrl = syncButton?.dataset.cloudUrl;
+        if (cloudUrl) {
+          try {
+            await fetch(`${cloudUrl.replace(/\/$/, "")}/healthz/?_=${Date.now()}`, {
+              cache: "no-store",
+              mode: "no-cors",
+            });
+          } catch (error) {
+            nativeOffline = true;
+            console.warn("PharmaAudit cloud is unreachable:", error);
+          }
+        }
       }
 
       const response = await fetch(
@@ -133,6 +150,7 @@
       setState(navigator.onLine ? "unavailable" : "offline");
     } finally {
       syncing = false;
+      statusReady = true;
       if (syncButton) {
         syncButton.disabled = false;
       }
@@ -167,6 +185,7 @@
       console.warn("PharmaAudit heartbeat failed:", error);
       setState("offline");
     } finally {
+      statusReady = true;
       heartbeatRunning = false;
     }
   }
@@ -175,15 +194,22 @@
     try {
       await global.PharmaAuditOfflineVault.initialize(pharmacyId);
       if (!pharmacyId) {
+        statusReady = true;
         setState("offline");
         return;
       }
       await heartbeat();
     } catch (error) {
       console.error("Could not initialize the offline vault:", error);
+      statusReady = true;
       setState("unavailable");
     }
   }
+
+  global.PharmaAuditSyncStatus = Object.freeze({
+    isReady: () => statusReady,
+    isCloudAvailable: () => cloudAvailable,
+  });
 
   if (syncButton) {
     syncButton.addEventListener("click", syncNow);
@@ -207,6 +233,7 @@
   global.addEventListener("online", heartbeat);
   global.addEventListener("offline", () => {
     cloudAvailable = false;
+    statusReady = true;
     setState("offline");
   });
 

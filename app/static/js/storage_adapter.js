@@ -23,6 +23,15 @@
     return String(id);
   }
 
+  function localDateString() {
+    const now = new Date();
+    return [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0"),
+    ].join("-");
+  }
+
   class StorageAdapter {
     async getActivePharmacyId() {
       throw new Error("getActivePharmacyId must be implemented");
@@ -46,6 +55,10 @@
 
     async getPendingSalesCount() {
       throw new Error("getPendingSalesCount must be implemented");
+    }
+
+    async commitOfflineSale() {
+      throw new Error("commitOfflineSale must be implemented");
     }
 
     async getPendingCount(pharmacyId) {
@@ -231,6 +244,145 @@
         request.onerror = () => reject(request.error || new Error("Could not count pending sync items"));
       });
     }
+
+    async commitOfflineSale(pharmacyId, sale, batchUpdates) {
+      const tenantId = normalizePharmacyId(pharmacyId);
+      if (!tenantId || tenantId !== (await this.getActivePharmacyId())) {
+        throw new Error("Refusing to commit a sale outside the active pharmacy");
+      }
+      if (
+        !sale ||
+        sale.pharmacy_id !== tenantId ||
+        typeof sale.client_idempotency_key !== "string" ||
+        !sale.client_idempotency_key ||
+        !Array.isArray(batchUpdates)
+      ) {
+        throw new Error("Offline sale data is incomplete");
+      }
+
+      const database = await this.databasePromise;
+      return new Promise((resolve, reject) => {
+        const transaction = database.transaction(
+          [ENTRY_STORE, META_STORE],
+          "readwrite"
+        );
+        const entries = transaction.objectStore(ENTRY_STORE);
+        const activeTenantRequest = transaction
+          .objectStore(META_STORE)
+          .get(ACTIVE_TENANT_KEY);
+        const batchesRequest = entries.get(this._entryId(tenantId, "MedicationBatch"));
+        const outboxRequest = entries.get(this._entryId(tenantId, "outbox"));
+        let failure = null;
+        let committedSale = null;
+
+        const abortWith = (error) => {
+          if (!failure) {
+            failure = error;
+            transaction.abort();
+          }
+        };
+
+        const requests = [
+          activeTenantRequest,
+          batchesRequest,
+          outboxRequest,
+        ];
+        let completed = 0;
+        const applyCommit = () => {
+          completed += 1;
+          if (completed !== requests.length || failure) {
+            return;
+          }
+
+          try {
+            if (normalizePharmacyId(activeTenantRequest.result?.value) !== tenantId) {
+              throw new Error("Active pharmacy changed before the sale could be saved");
+            }
+
+            const batchEntry = batchesRequest.result;
+            const outboxEntry = outboxRequest.result;
+            const batchRows = Array.isArray(batchEntry?.value)
+              ? batchEntry.value
+              : null;
+            const outbox = Array.isArray(outboxEntry?.value)
+              ? outboxEntry.value.slice()
+              : [];
+            if (!batchRows) {
+              throw new Error("Offline medication batches are unavailable");
+            }
+            if (
+              outbox.some(
+                (entry) =>
+                  entry?.client_idempotency_key === sale.client_idempotency_key
+              )
+            ) {
+              throw new Error("This offline sale has already been saved");
+            }
+
+            const updatedRows = batchRows.map((row) => ({ ...row }));
+            const today = localDateString();
+            for (const update of batchUpdates) {
+              const row = updatedRows.find(
+                (batch) => String(batch.uuid) === String(update.uuid)
+              );
+              if (
+                !row ||
+                normalizePharmacyId(row.pharmacy_id) !== tenantId ||
+                typeof row.expiry_date !== "string" ||
+                row.expiry_date <= today ||
+                Number(row.quantity) !== Number(update.expected_quantity) ||
+                !Number.isSafeInteger(Number(update.quantity)) ||
+                Number(update.quantity) < 0 ||
+                Number(update.quantity) >= Number(update.expected_quantity)
+              ) {
+                throw new Error(
+                  "Offline stock changed or is expired; refresh the cart and try again"
+                );
+              }
+              row.quantity = Number(update.quantity);
+              if (Object.prototype.hasOwnProperty.call(row, "available_quantity")) {
+                row.available_quantity = Number(update.quantity);
+              }
+            }
+
+            outbox.push(sale);
+            committedSale = sale;
+            entries.put({
+              ...batchEntry,
+              value: updatedRows,
+              updated_at: Date.now(),
+            });
+            entries.put({
+              id: this._entryId(tenantId, "outbox"),
+              pharmacy_id: tenantId,
+              key: "outbox",
+              value: outbox,
+              updated_at: Date.now(),
+            });
+            entries.put({
+              id: this._entryId(tenantId, "pos_cart"),
+              pharmacy_id: tenantId,
+              key: "pos_cart",
+              value: {},
+              updated_at: Date.now(),
+            });
+          } catch (error) {
+            abortWith(error);
+          }
+        };
+
+        for (const request of requests) {
+          request.onsuccess = applyCommit;
+          request.onerror = () =>
+            abortWith(request.error || new Error("Could not read offline sale data"));
+        }
+        transaction.oncomplete = () => resolve(committedSale);
+        transaction.onerror = () =>
+          reject(failure || transaction.error || new Error("Offline sale commit failed"));
+        transaction.onabort = () =>
+          reject(failure || transaction.error || new Error("Offline sale was aborted"));
+      });
+    }
   }
 
   class NativeSQLiteBridgeAdapter extends StorageAdapter {
@@ -295,6 +447,7 @@
       }
       return Number(await this._call("getPendingSalesCount", tenantId)) || 0;
     }
+
   }
 
   function createStorageAdapter() {

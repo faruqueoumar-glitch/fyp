@@ -791,7 +791,7 @@
 
             <!-- Wholesale Savings Bar -->
             <div class="pos-savings-bar">
-                <span>✓ Wholesale Savings: <strong id="summaryDiscountSaved">₦0.00</strong></span>
+                <span>✓ Wholesale Discount Saved (₦): <strong id="summaryDiscountSaved">₦0.00</strong></span>
                 <span>Retail: <strong id="summaryRetailTotal">₦0.00</strong></span>
             </div>
 
@@ -852,6 +852,8 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:11px; border-bottom:1px dashed #cbd5e1; padding-bottom:12px; margin-bottom:12px;">
                 <span style="color:#64748b;">Receipt Ref:</span>
                 <span id="modalReceiptRefText" style="font-family:monospace; font-weight:800; color:#0f172a; text-align:right;">—</span>
+                <span style="color:#64748b;">Receipt UUID:</span>
+                <span id="modalReceiptUuid" style="font-family:monospace; font-size:9px; color:#1e293b; text-align:right; overflow-wrap:anywhere;">—</span>
                 <span style="color:#64748b;">Date & Time:</span>
                 <span id="modalReceiptDate" style="font-family:monospace; color:#1e293b; text-align:right;">—</span>
                 <span style="color:#64748b;">Patient / Rx:</span>
@@ -880,7 +882,7 @@
                 </tfoot>
             </table>
 
-            <div style="padding:9px 12px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:10px; font-size:11px; font-weight:700; color:#065f46;">
+            <div id="modalReceiptFooter" style="padding:9px 12px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:10px; font-size:11px; font-weight:700; color:#065f46;">
                 ✓ FEFO stock deducted & verified in SHA-256 audit ledger.
             </div>
         </div>
@@ -906,10 +908,25 @@
 
 <script>
     const CATALOG = {{ catalog_json|safe }};
+    const OFFLINE_PHARMACY_ID = document.getElementById('syncPill')?.dataset.pharmacyId || '';
     let currentGrandTotal = 0;
     let currentBuyerType = '{{ buyer_type|default:"RETAIL" }}';
+    let activeReceiptData = null;
 
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
+        if (offlineModeActive() && OFFLINE_PHARMACY_ID) {
+            try {
+                const savedCart = await window.PharmaAuditOfflineVault.getPosCart(
+                    OFFLINE_PHARMACY_ID
+                );
+                const savedBuyerType = Object.values(savedCart)[0]?.buyer_type;
+                if (['RETAIL', 'WHOLESALE'].includes(savedBuyerType)) {
+                    currentBuyerType = savedBuyerType;
+                }
+            } catch (error) {
+                console.error('Could not restore offline POS settings:', error);
+            }
+        }
         syncModeButtons(currentBuyerType);
         hydrateCatalogCards();
         fetchCartContents();
@@ -920,6 +937,211 @@
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
+    }
+
+    function offlineModeActive() {
+        const syncStatus = window.PharmaAuditSyncStatus;
+        return !navigator.onLine || Boolean(
+            syncStatus?.isReady() && !syncStatus.isCloudAvailable()
+        );
+    }
+
+    async function requireOfflineDispensePermission() {
+        if (!OFFLINE_PHARMACY_ID || !window.PharmaAuditOfflineVault) {
+            throw new Error('Offline pharmacy data is unavailable.');
+        }
+        const capability = await window.PharmaAuditOfflineVault.getCapability(
+            OFFLINE_PHARMACY_ID
+        );
+        if (
+            !capability?.token ||
+            capability.dispense_stock !== true ||
+            !capability.capabilities?.includes('dispense_stock')
+        ) {
+            throw new Error('Your signed offline capability does not permit dispensing.');
+        }
+        return capability;
+    }
+
+    function repriceOfflineItem(item, buyerType) {
+        const medication = CATALOG[String(item.medication_id)];
+        if (!medication) {
+            throw new Error('This medication is not available in the offline catalog.');
+        }
+        const tier = String(item.pack_tier || 'UNIT').toUpperCase();
+        const prices = getTierPrices(medication, tier);
+        const packPrice = buyerType === 'WHOLESALE'
+            ? prices.wholesalePrice
+            : prices.retailPrice;
+        const retailPackPrice = prices.retailPrice;
+        const packQuantity = Number(item.pack_quantity || 1);
+        const unitPrice = Math.round((packPrice / prices.multiplier + Number.EPSILON) * 100) / 100;
+        const retailUnitPrice = Math.round((retailPackPrice / prices.multiplier + Number.EPSILON) * 100) / 100;
+        return {
+            ...item,
+            cart_key: `${medication.id}:${tier}`,
+            medication_uuid: medication.uuid,
+            name: medication.name,
+            sku: medication.sku,
+            unit: medication.unit,
+            drug_schedule: medication.drug_schedule || 'OTC',
+            pack_tier: tier,
+            tier_label: tier === 'UNIT'
+                ? `Unit (${medication.unit})`
+                : `${tier === 'SACHET' ? 'Sachet' : 'Carton'} (${prices.multiplier} ${medication.unit})`,
+            multiplier: prices.multiplier,
+            pack_quantity: packQuantity,
+            base_units: packQuantity * prices.multiplier,
+            quantity: packQuantity * prices.multiplier,
+            quantity_sold: packQuantity * prices.multiplier,
+            pack_price: packPrice.toFixed(2),
+            retail_pack_price: retailPackPrice.toFixed(2),
+            unit_price: unitPrice.toFixed(2),
+            retail_unit_price: retailUnitPrice.toFixed(2),
+            discount_per_pack: Math.max(retailPackPrice - packPrice, 0).toFixed(2),
+            buyer_type: buyerType
+        };
+    }
+
+    async function getOfflineCartContents() {
+        await requireOfflineDispensePermission();
+        const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
+        const items = [];
+        let totalUnits = 0;
+        let totalNaira = 0;
+        let retailTotalNaira = 0;
+        let discountSavedNaira = 0;
+        for (const [cartKey, savedItem] of Object.entries(cart)) {
+            const item = repriceOfflineItem(savedItem, currentBuyerType);
+            item.cart_key = cartKey;
+            const medication = CATALOG[String(item.medication_id)];
+            const batchRows = await window.PharmaAuditOfflineVault.getCollection(
+                'MedicationBatch',
+                OFFLINE_PHARMACY_ID
+            );
+            const today = new Date();
+            const localToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+            item.available_stock = batchRows
+                .filter(batch =>
+                    String(batch.medication_uuid) === String(medication.uuid) &&
+                    batch.expiry_date > localToday &&
+                    Number(batch.quantity) > 0
+                )
+                .reduce((sum, batch) => sum + Number(batch.quantity), 0);
+            item.subtotal = (Number(item.pack_price) * item.pack_quantity).toFixed(2);
+            item.retail_subtotal = (Number(item.retail_pack_price) * item.pack_quantity).toFixed(2);
+            item.discount_saved = (Number(item.discount_per_pack) * item.pack_quantity).toFixed(2);
+            totalNaira += Number(item.subtotal);
+            retailTotalNaira += Number(item.retail_subtotal);
+            discountSavedNaira += Number(item.discount_saved);
+            totalUnits += item.base_units;
+            items.push(item);
+        }
+        return {
+            items,
+            total_units: totalUnits,
+            total_naira: totalNaira.toFixed(2),
+            retail_total_naira: retailTotalNaira.toFixed(2),
+            discount_saved_naira: discountSavedNaira.toFixed(2),
+            item_count: items.length,
+            buyer_type: currentBuyerType,
+            has_restricted: items.some(item => ['POM', 'CONTROLLED'].includes(item.drug_schedule)),
+            has_controlled: items.some(item => item.drug_schedule === 'CONTROLLED')
+        };
+    }
+
+    async function updateOfflineBuyerType(buyerType) {
+        await requireOfflineDispensePermission();
+        currentBuyerType = buyerType;
+        const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
+        const repriced = {};
+        Object.entries(cart).forEach(([key, item]) => {
+            repriced[key] = repriceOfflineItem(item, buyerType);
+        });
+        await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, repriced);
+        syncModeButtons(currentBuyerType);
+        renderCart(await getOfflineCartContents());
+    }
+
+    async function updateOfflineCartItem(cartKey, quantity) {
+        await requireOfflineDispensePermission();
+        const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
+        if (!cart[cartKey]) {
+            throw new Error('Item is no longer in the offline cart.');
+        }
+        if (quantity <= 0) {
+            delete cart[cartKey];
+        } else {
+            const updated = repriceOfflineItem(cart[cartKey], currentBuyerType);
+            const requestedUnits = quantity * updated.multiplier;
+            const otherUnits = Object.entries(cart)
+                .filter(([key, item]) =>
+                    key !== cartKey &&
+                    String(item.medication_id) === String(updated.medication_id)
+                )
+                .reduce((sum, [, item]) => sum + Number(item.base_units || item.quantity || 0), 0);
+            const contents = await window.PharmaAuditOfflineVault.getCollection(
+                'MedicationBatch',
+                OFFLINE_PHARMACY_ID
+            );
+            const now = new Date();
+            const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            const available = contents
+                .filter(batch =>
+                    String(batch.medication_uuid) === String(updated.medication_uuid) &&
+                    batch.expiry_date > today &&
+                    Number(batch.quantity) > 0
+                )
+                .reduce((sum, batch) => sum + Number(batch.quantity), 0);
+            if (otherUnits + requestedUnits > available) {
+                throw new Error(`Only ${available} non-expired units are available.`);
+            }
+            updated.pack_quantity = quantity;
+            cart[cartKey] = repriceOfflineItem(updated, currentBuyerType);
+        }
+        await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, cart);
+        renderCart(await getOfflineCartContents());
+    }
+
+    async function addOfflineCartItem(medicationId, packTier) {
+        await requireOfflineDispensePermission();
+        const medication = CATALOG[String(medicationId)];
+        if (!medication) {
+            throw new Error('This medication is not available in the offline catalog.');
+        }
+        const tier = String(packTier || 'UNIT').toUpperCase();
+        const key = `${medication.id}:${tier}`;
+        const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
+        const existingUnits = Object.values(cart)
+            .filter(item => String(item.medication_id) === String(medication.id))
+            .reduce((sum, item) => sum + Number(item.base_units || item.quantity || 0), 0);
+        const initial = repriceOfflineItem({
+            medication_id: medication.id,
+            medication_uuid: medication.uuid,
+            pack_tier: tier,
+            pack_quantity: 1
+        }, currentBuyerType);
+        const rows = await window.PharmaAuditOfflineVault.getCollection(
+            'MedicationBatch',
+            OFFLINE_PHARMACY_ID
+        );
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const available = rows
+            .filter(batch =>
+                String(batch.medication_uuid) === String(medication.uuid) &&
+                batch.expiry_date > today &&
+                Number(batch.quantity) > 0
+            )
+            .reduce((sum, batch) => sum + Number(batch.quantity), 0);
+        if (existingUnits + initial.base_units > available) {
+            throw new Error(`Only ${available} non-expired units are available.`);
+        }
+        const priorQuantity = Number(cart[key]?.pack_quantity || 0);
+        initial.pack_quantity = priorQuantity + 1;
+        cart[key] = repriceOfflineItem(initial, currentBuyerType);
+        await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, cart);
+        renderCart(await getOfflineCartContents());
     }
 
     function getTierPrices(med, tier) {
@@ -1007,6 +1229,16 @@
         const select = document.getElementById('buyerTypeSelect');
         const buyerType = select.value;
         const previousBuyerType = currentBuyerType;
+        if (offlineModeActive()) {
+            try {
+                await updateOfflineBuyerType(buyerType);
+            } catch (error) {
+                currentBuyerType = previousBuyerType;
+                syncModeButtons(previousBuyerType);
+                alert(error.message || 'Unable to update offline buyer pricing.');
+            }
+            return;
+        }
         currentBuyerType = buyerType;
         syncModeButtons(buyerType);
 
@@ -1060,6 +1292,15 @@
         if (!parsedId) return;
         const packTier = document.getElementById(`card-tier-${medId}`)?.value || 'UNIT';
 
+        if (offlineModeActive()) {
+            try {
+                await addOfflineCartItem(parsedId, packTier);
+            } catch (error) {
+                alert(error.message || 'Unable to add this medication offline.');
+            }
+            return;
+        }
+
         try {
             const res = await fetch("{% url 'cart_add_item' %}", {
                 method: 'POST',
@@ -1088,6 +1329,15 @@
     }
 
     async function fetchCartContents() {
+        if (offlineModeActive()) {
+            try {
+                renderCart(await getOfflineCartContents());
+            } catch (error) {
+                console.error('Could not load offline POS cart:', error);
+                renderCart({ items: [], total_units: 0, total_naira: '0.00', retail_total_naira: '0.00', discount_saved_naira: '0.00', item_count: 0 });
+            }
+            return;
+        }
         try {
             const res = await fetch("{% url 'cart_get_contents' %}", {
                 headers: { 'X-Requested-With': 'XMLHttpRequest' }
@@ -1183,6 +1433,14 @@
     }
 
     async function updateCartItemQty(cartKey, newQty) {
+        if (offlineModeActive()) {
+            try {
+                await updateOfflineCartItem(cartKey, Number(newQty));
+            } catch (error) {
+                alert(error.message || 'Unable to update offline cart item.');
+            }
+            return;
+        }
         try {
             const res = await fetch("{% url 'cart_update_item' %}", {
                 method: 'POST',
@@ -1202,6 +1460,19 @@
     }
 
     async function removeCartItem(cartKey) {
+        if (offlineModeActive()) {
+            try {
+                await requireOfflineDispensePermission();
+                const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
+                if (!cart[cartKey]) throw new Error('Item is no longer in the offline cart.');
+                delete cart[cartKey];
+                await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, cart);
+                renderCart(await getOfflineCartContents());
+            } catch (error) {
+                alert(error.message || 'Unable to remove offline cart item.');
+            }
+            return;
+        }
         try {
             const res = await fetch("{% url 'cart_remove_item' %}", {
                 method: 'POST',
@@ -1219,6 +1490,16 @@
     }
 
     async function clearCart() {
+        if (offlineModeActive()) {
+            try {
+                await requireOfflineDispensePermission();
+                await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, {});
+                renderCart(await getOfflineCartContents());
+            } catch (error) {
+                alert(error.message || 'Unable to clear offline cart.');
+            }
+            return;
+        }
         try {
             const res = await fetch("{% url 'cart_clear' %}", {
                 method: 'POST',
@@ -1269,8 +1550,36 @@
             return;
         }
 
+        const requestData = {
+            patient_info: patientInfo,
+            patient_id_or_phone: (document.getElementById('patientIdOrPhone')?.value || '').trim(),
+            prescriber_name: (document.getElementById('prescriberName')?.value || '').trim(),
+            prescriber_reg_no: (document.getElementById('prescriberRegNo')?.value || '').trim(),
+            health_facility: (document.getElementById('healthFacility')?.value || '').trim(),
+            payment_method: paymentMethod,
+            buyer_type: currentBuyerType,
+            notes: notes
+        };
         const loadingOverlay = document.getElementById('loadingOverlay');
         loadingOverlay.classList.remove('hidden');
+
+        if (offlineModeActive()) {
+            try {
+                const sale = await processOfflineCheckout(requestData);
+                loadingOverlay.classList.add('hidden');
+                ['patientInfoInput', 'transactionNotesInput', 'cashTenderInput'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = '';
+                });
+                showReceiptModal(sale);
+                setTimeout(printReceiptArea, 250);
+                return;
+            } catch (error) {
+                loadingOverlay.classList.add('hidden');
+                alert(error.message || 'Offline checkout could not be completed.');
+                return;
+            }
+        }
 
         try {
             const res = await fetch("{% url 'checkout_and_dispense' %}", {
@@ -1280,16 +1589,7 @@
                     'X-CSRFToken': '{{ csrf_token }}',
                     'X-Requested-With': 'XMLHttpRequest'
                 },
-                body: JSON.stringify({
-                    patient_info: patientInfo,
-                    patient_id_or_phone: (document.getElementById('patientIdOrPhone')?.value || '').trim(),
-                    prescriber_name: (document.getElementById('prescriberName')?.value || '').trim(),
-                    prescriber_reg_no: (document.getElementById('prescriberRegNo')?.value || '').trim(),
-                    health_facility: (document.getElementById('healthFacility')?.value || '').trim(),
-                    payment_method: paymentMethod,
-                    buyer_type: currentBuyerType,
-                    notes: notes
-                })
+                body: JSON.stringify(requestData)
             });
 
             const data = await res.json();
@@ -1313,11 +1613,105 @@
         } catch (e) {
             loadingOverlay.classList.add('hidden');
             console.error('Checkout error:', e);
-            alert('An unexpected network error occurred during checkout.');
+            if (offlineModeActive()) {
+                try {
+                    const sale = await processOfflineCheckout(requestData);
+                    showReceiptModal(sale);
+                    setTimeout(printReceiptArea, 250);
+                } catch (offlineError) {
+                    alert(offlineError.message || 'Offline checkout could not be completed.');
+                }
+            } else {
+                alert('An unexpected network error occurred during checkout.');
+            }
         }
     }
 
+    async function processOfflineCheckout(data) {
+        const capability = await requireOfflineDispensePermission();
+        const cartData = await getOfflineCartContents();
+        if (!cartData.items.length) throw new Error('Offline cart is empty.');
+        if (cartData.has_restricted && (
+            !data.patient_info ||
+            !data.patient_id_or_phone ||
+            !data.prescriber_name ||
+            !data.prescriber_reg_no
+        )) {
+            throw new Error('PCN Compliance Required: patient and prescriber details are mandatory for prescription-only or controlled medications.');
+        }
+        const branch = await window.PharmaAuditOfflineVault.getBranchSettings(
+            OFFLINE_PHARMACY_ID
+        );
+        const paymentLabels = {
+            CASH: 'Cash (₦)',
+            POS_CARD: 'POS / Debit Card (₦)',
+            POS: 'POS / Debit Card (₦)',
+            BANK_TRANSFER: 'Bank Transfer (₦)',
+            USSD: 'USSD (₦)'
+        };
+        const saleItems = cartData.items.map(item => ({
+            medication_id: item.medication_id,
+            medication_uuid: item.medication_uuid,
+            name: item.name,
+            sku: item.sku,
+            unit: item.unit,
+            pack_tier: item.pack_tier,
+            pack_quantity: item.pack_quantity,
+            pack_price_naira: item.pack_price,
+            retail_unit_price_naira: item.retail_unit_price,
+            discount_amount_naira: item.discount_saved,
+            quantity_sold: item.base_units,
+            unit_price: item.unit_price,
+            subtotal: item.subtotal
+        }));
+        const sale = await window.PharmaAuditOfflineVault.checkoutOfflineSale(
+            OFFLINE_PHARMACY_ID,
+            {
+                client_idempotency_key: createUuidV4(),
+                created_at: new Date().toISOString(),
+                pharmacist: `Offline user ${capability.user_id}`,
+                patient_info: data.patient_info,
+                patient_id_or_phone: data.patient_id_or_phone,
+                prescriber_name: data.prescriber_name,
+                prescriber_reg_no: data.prescriber_reg_no,
+                health_facility: data.health_facility,
+                payment_method: data.payment_method,
+                payment_method_display: paymentLabels[data.payment_method] || data.payment_method,
+                buyer_type: currentBuyerType,
+                notes: data.notes,
+                total_amount_naira: cartData.total_naira,
+                discount_amount_naira: cartData.discount_saved_naira,
+                branch,
+                items: saleItems
+            }
+        );
+        sale.created_at = new Date(sale.created_at).toLocaleString();
+        sale.offline_verified = true;
+        sale.dispensed_items = sale.items.map(item => ({
+            ...item,
+            quantity: item.quantity_sold,
+            unit_price: item.unit_price,
+            subtotal: item.subtotal,
+            remaining_stock: item.remaining_stock
+        }));
+        return sale;
+    }
+
+    function createUuidV4() {
+        if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+        if (!window.crypto?.getRandomValues) {
+            throw new Error('Secure UUID generation is unavailable on this device.');
+        }
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+
     function showReceiptModal(saleData) {
+        activeReceiptData = saleData;
         const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
         const showEl = (id) => { const el = document.getElementById(id); if (el) el.style.display = 'inline'; };
 
@@ -1327,7 +1721,8 @@
             if (b.address) setText('modalBranchAddress', b.address);
             if (b.branch_code) { setText('modalBranchCode', b.branch_code); showEl('modalBranchCode'); }
             if (b.phone_number) { setText('modalBranchPhone', b.phone_number); showEl('modalBranchPhoneWrap'); }
-            if (b.pcn_license_no) { setText('modalBranchPcn', b.pcn_license_no); showEl('modalBranchPcnWrap'); }
+            const pcnLicense = b.pcn_license_no || b.pcn_license_number;
+            if (pcnLicense) { setText('modalBranchPcn', pcnLicense); showEl('modalBranchPcnWrap'); }
             if (b.logo_data) {
                 const img = document.getElementById('modalBranchLogoImg');
                 const fb = document.getElementById('modalBranchLogoFallback');
@@ -1341,8 +1736,9 @@
 
         setText('modalReceiptRef', `Receipt: ${saleData.transaction_ref}`);
         setText('modalReceiptRefText', saleData.transaction_ref);
+        setText('modalReceiptUuid', saleData.uuid || saleData.client_idempotency_key || saleData.transaction_ref);
         setText('modalReceiptDate', saleData.created_at);
-        setText('modalReceiptPayment', saleData.payment_method);
+        setText('modalReceiptPayment', saleData.payment_method_display || saleData.payment_method);
         setText('modalReceiptPharmacist', saleData.pharmacist);
         setText('modalReceiptPatient', saleData.patient_info || 'Walk-in Patient');
         setText('modalReceiptGrandTotal', formatNaira(saleData.total_amount_naira));
@@ -1366,6 +1762,16 @@
             });
         }
 
+        const footer = document.getElementById('modalReceiptFooter');
+        if (footer) {
+            footer.textContent = saleData.offline_verified
+                ? 'Offline Verified — Pending Cloud Sync'
+                : 'FEFO stock deducted & verified in SHA-256 audit ledger.';
+        }
+        const fullLink = document.getElementById('modalFullReceiptLink');
+        if (fullLink) {
+            fullLink.style.display = saleData.offline_verified ? 'none' : '';
+        }
         document.getElementById('receiptModal').classList.remove('hidden');
     }
 

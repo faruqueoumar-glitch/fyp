@@ -91,6 +91,13 @@
 
   <article id="receipt-print" class="receipt-container border border-slate-200 shadow-sm">
     <header class="border-b border-dashed border-slate-500 pb-2 text-center">
+      {% if pharmacy and pharmacy.logo_data %}
+        <img
+          src="{{ pharmacy.logo_data }}"
+          alt="{{ pharmacy.shop_name }} logo"
+          class="mx-auto mb-1 max-h-10 max-w-full object-contain"
+        />
+      {% endif %}
       <div class="mb-1 flex items-center justify-center gap-1.5">
         <img
           src="{% static 'img/pharmaaudit-logo.svg' %}"
@@ -118,6 +125,9 @@
     <section class="space-y-0.5 border-b border-dashed border-slate-500 py-2" aria-label="Receipt details">
       <div class="flex justify-between gap-2">
         <span>Receipt</span><strong class="text-right">{{ transaction.transaction_ref }}</strong>
+      </div>
+      <div class="flex justify-between gap-2">
+        <span>Receipt UUID</span><strong class="break-all text-right">{{ transaction.uuid }}</strong>
       </div>
       <div class="flex justify-between gap-2">
         <span>Date / Time</span><strong>{{ transaction.created_at|date:"Y-m-d H:i" }}</strong>
@@ -208,8 +218,8 @@
     </section>
 
     <footer class="mt-2 border-t border-dashed border-slate-500 pt-2 text-center text-[8px]">
-      {% if pharmacy and pharmacy.pcn_license_no %}
-        <p class="font-bold">PCN License: {{ pharmacy.pcn_license_no }}</p>
+      {% if pharmacy and pharmacy.pcn_license_no or pharmacy and pharmacy.pcn_license_number %}
+        <p class="font-bold">PCN License: {{ pharmacy.pcn_license_no|default:pharmacy.pcn_license_number }}</p>
       {% endif %}
       <p>PCN prescription verification and controlled-drug records are maintained where required.</p>
       <p class="mt-1">Thank you for shopping with {{ pharmacy.shop_name|default:"PharmaAudit OS" }}.</p>

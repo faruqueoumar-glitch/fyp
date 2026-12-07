@@ -1518,9 +1518,11 @@ def fefo_dispense_view(request):
         
         catalog[str(med.id)] = {
             'id': med.id,
+            'uuid': str(med.uuid),
             'name': med.name,
             'sku': med.sku,
             'unit': med.unit,
+            'drug_schedule': med.drug_schedule,
             'section': med.section.name if med.section else 'General',
             'supplier': med.supplier.name if med.supplier else 'N/A',
             'selling_price': str(med.selling_price_per_unit),
@@ -2193,6 +2195,7 @@ def checkout_and_dispense(request):
             return JsonResponse({
                 'success': True,
                 'transaction_ref': sales_tx.transaction_ref,
+                'uuid': str(sales_tx.uuid),
                 'buyer_type': buyer_type,
                 'discount_amount_naira': f'{total_discount:.2f}',
                 'total_amount_naira': f'{total_amount:.2f}',
@@ -2248,6 +2251,7 @@ def sales_receipt_view(request, transaction_ref):
         )
         return JsonResponse({
             'transaction_ref': sales_tx.transaction_ref,
+            'uuid': str(sales_tx.uuid),
             'created_at': timezone.localtime(sales_tx.created_at).strftime('%b %d, %Y • %I:%M %p'),
             'pharmacist': dispenser_name,
             'patient_info': sales_tx.patient_info,

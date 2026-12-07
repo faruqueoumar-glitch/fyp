@@ -651,6 +651,75 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertEqual(audit_after['buyer_type'], 'WHOLESALE')
         self.assertEqual(audit_after['discount_amount_naira'], '15.00')
 
+    def test_checkout_fefo_never_allocates_expired_stock(self):
+        today = timezone.now().date()
+        expired_batch = MedicationBatch.objects.create(
+            medication=self.medication,
+            batch_number='FEFO-EXPIRED',
+            initial_quantity=20,
+            quantity=20,
+            manufacture_date=today - timedelta(days=90),
+            expiry_date=today,
+        )
+        self._post_json('/dispense/cart/add/', {
+            'medication_id': self.medication.pk,
+            'quantity': 3,
+            'pack_tier': 'UNIT',
+            'buyer_type': 'RETAIL',
+        })
+
+        response = self._post_json('/dispense/checkout/', {
+            'patient_info': 'Walk-in Buyer',
+            'payment_method': 'CASH',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        expired_batch.refresh_from_db()
+        self.first_batch.refresh_from_db()
+        self.second_batch.refresh_from_db()
+        self.assertEqual(expired_batch.quantity, 20)
+        self.assertEqual(self.first_batch.quantity, 0)
+        self.assertEqual(self.second_batch.quantity, 9)
+
+    def test_checkout_blocks_when_only_expired_stock_remains(self):
+        today = timezone.now().date()
+        self.first_batch.quantity = 0
+        self.first_batch.save()
+        self.second_batch.quantity = 0
+        self.second_batch.save()
+        expired_batch = MedicationBatch.objects.create(
+            medication=self.medication,
+            batch_number='FEFO-ONLY-EXPIRED',
+            initial_quantity=5,
+            quantity=5,
+            manufacture_date=today - timedelta(days=90),
+            expiry_date=today,
+        )
+        session = self.client.session
+        session['cart'] = {
+            f'{self.medication.pk}:UNIT': {
+                'medication_id': self.medication.pk,
+                'name': self.medication.name,
+                'pack_tier': 'UNIT',
+                'pack_quantity': 1,
+                'quantity': 1,
+                'base_units': 1,
+            },
+        }
+        session['buyer_type'] = 'RETAIL'
+        session.save()
+
+        response = self._post_json('/dispense/checkout/', {
+            'patient_info': 'Walk-in Buyer',
+            'payment_method': 'CASH',
+        })
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Insufficient', response.json()['error'])
+        self.assertFalse(SalesTransaction.objects.exists())
+        expired_batch.refresh_from_db()
+        self.assertEqual(expired_batch.quantity, 5)
+
 
 class SalesReceiptRenderingTests(TestCase):
     def setUp(self):
@@ -659,6 +728,7 @@ class SalesReceiptRenderingTests(TestCase):
             email='mall-plaza@example.org',
             address='12 Market Road, Lagos',
             phone_number='08012345678',
+            logo_data='data:image/png;base64,dGVzdA==',
             pcn_license_no='PCN-12345',
             activation_status='ACTIVE',
         )
@@ -711,6 +781,9 @@ class SalesReceiptRenderingTests(TestCase):
         self.assertContains(response, 'PharmaAudit OS')
         self.assertContains(response, 'Mall Plaza Pharmacy')
         self.assertContains(response, '12 Market Road, Lagos')
+        self.assertContains(response, self.pharmacy.logo_data)
+        self.assertContains(response, str(self.transaction.uuid))
+        self.assertContains(response, 'PCN License: PCN-12345')
         self.assertContains(response, 'Ada Nwosu')
         self.assertContains(response, 'PHA-CASH-001')
         self.assertContains(response, 'POS / Debit Card')
