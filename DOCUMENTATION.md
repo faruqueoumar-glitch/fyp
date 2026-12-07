@@ -180,7 +180,11 @@ The client storage contract should be implemented behind one `StorageAdapter` in
 * The browser adapter uses IndexedDB with pharmacy-qualified keys and validates the active pharmacy on every read and write.
 * All adapters use server-issued UUIDs for record identity and expose the same operations for bootstrap data, pending commands, and sync cursors. Switching accounts or branches must not expose another partition.
 
-The server-side pull endpoint and capability-token issuance are implemented. The platform-specific `StorageAdapter` implementations and native credential stores remain client work; no native packaging is claimed complete.
+The server-side pull endpoint and capability-token issuance are implemented. The browser implementation is in `app/static/js/storage_adapter.js` and `app/static/js/offline_vault.js`, loaded for authenticated pages from `base.html`. Django serves these app assets through its app-directory static finder (the configured `STATICFILES_DIRS` points to the separate `src/static` directory).
+
+`StorageAdapter` selects pharmacy-partitioned IndexedDB by default or `NativeSQLiteBridgeAdapter` when `window.PharmaAuditNativeBridge` is injected. The native bridge must implement `getActivePharmacyId`, `setActivePharmacyId`, `getSnapshot`, `putSnapshot`, `clearTenant`, and `getPendingCount`; each operation receives the tenant ID and must enforce that partition in SQLite. Switching the active branch clears the prior branch partition; logout clears the active partition. `OfflineVault` returns empty collections/settings when the branch is missing or mismatched, or when the cached capability has expired, and stores only the signed token plus its scoped capability payload. The payload is useful to gate offline UI, but the client cannot validate Django's HMAC without exposing the server secret; the server must validate the signed token and current permissions before accepting writes.
+
+The authenticated layout now offers a manual `Sync Now` bootstrap and a 15-second `/healthz/` heartbeat. The service worker keeps health and sync-pull requests network-only so it cannot replay cached branch data. The Windows desktop's existing `pywebview.api.sync_now` hook remains supported. Native bridge injection, SQLite bridge implementation, browser and native credential stores, and packaging are not included in this client-side phase.
 
 ### Phase 2: Offline dispensing
 

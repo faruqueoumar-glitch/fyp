@@ -1,0 +1,203 @@
+(function (global) {
+  "use strict";
+
+  const pill = document.getElementById("syncPill");
+  if (!pill || !global.PharmaAuditOfflineVault) {
+    return;
+  }
+
+  const statusText = document.getElementById("syncPillText");
+  const syncButton = document.getElementById("manual-sync-btn");
+  const pharmacyId = global.PharmaAuditStorage.normalizePharmacyId(
+    pill.dataset.pharmacyId
+  );
+  let cloudAvailable = false;
+  let syncing = false;
+
+  function displayStatus(label, colors) {
+    statusText.textContent = label;
+    pill.style.backgroundColor = colors.background;
+    pill.style.color = colors.foreground;
+    pill.style.borderColor = colors.border;
+  }
+
+  const statuses = {
+    online: {
+      label: "ONLINE • CLOUD SYNCED",
+      colors: {
+        background: "#d1fae5",
+        foreground: "#065f46",
+        border: "#10b981",
+      },
+    },
+    offline: {
+      label: "OFFLINE MODE • SAVING LOCALLY",
+      colors: {
+        background: "#fef3c7",
+        foreground: "#92400e",
+        border: "#f59e0b",
+      },
+    },
+    syncing: (count) => ({
+      label: `SYNCING ${count} PENDING...`,
+      colors: {
+        background: "#e0f2fe",
+        foreground: "#075985",
+        border: "#38bdf8",
+      },
+    }),
+    unavailable: {
+      label: "SYNC STATUS UNAVAILABLE",
+      colors: {
+        background: "#ffe4e6",
+        foreground: "#9f1239",
+        border: "#f43f5e",
+      },
+    },
+  };
+
+  function setState(state, pendingCount) {
+    const config =
+      state === "syncing" ? statuses.syncing(pendingCount) : statuses[state];
+    displayStatus(config.label, config.colors);
+  }
+
+  async function getPendingCount() {
+    if (!pharmacyId) {
+      return 0;
+    }
+    return global.PharmaAuditOfflineVault.getPendingCount(pharmacyId);
+  }
+
+  async function syncNow() {
+    if (syncing) {
+      return;
+    }
+    if (!pharmacyId || !navigator.onLine) {
+      setState("offline");
+      return;
+    }
+
+    syncing = true;
+    if (syncButton) {
+      syncButton.disabled = true;
+    }
+    try {
+      setState("syncing", 0);
+      let nativeOffline = false;
+      const desktopSync =
+        global.pywebview?.api && global.pywebview.api.sync_now;
+      if (typeof desktopSync === "function") {
+        const result = await desktopSync.call(
+          global.pywebview.api,
+          syncButton.dataset.cloudUrl,
+          syncButton.dataset.deviceId,
+          Number(pharmacyId),
+          ""
+        );
+        if (result?.status === "offline") {
+          nativeOffline = true;
+        } else if (result?.status !== "ok") {
+          throw new Error(result?.error || "Desktop cloud sync failed");
+        }
+      }
+
+      const response = await fetch(
+        `/api/sync/pull/?pharmacy_id=${encodeURIComponent(pharmacyId)}`,
+        {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }
+      );
+      if (!response.ok) {
+        throw new Error(`Sync bootstrap failed with HTTP ${response.status}`);
+      }
+      const payload = await response.json();
+      await global.PharmaAuditOfflineVault.savePullResponse(payload, pharmacyId);
+      cloudAvailable = !nativeOffline;
+      const pendingCount = await getPendingCount();
+      setState(
+        nativeOffline ? "offline" : pendingCount ? "syncing" : "online",
+        pendingCount
+      );
+    } catch (error) {
+      cloudAvailable = false;
+      console.error("PharmaAudit sync failed:", error);
+      setState(navigator.onLine ? "unavailable" : "offline");
+    } finally {
+      syncing = false;
+      if (syncButton) {
+        syncButton.disabled = false;
+      }
+    }
+  }
+
+  async function heartbeat() {
+    if (!navigator.onLine) {
+      cloudAvailable = false;
+      setState("offline");
+      return;
+    }
+
+    try {
+      const response = await fetch(`/healthz/?_=${Date.now()}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        throw new Error(`Health check failed with HTTP ${response.status}`);
+      }
+      if (!cloudAvailable) {
+        await syncNow();
+      }
+    } catch (error) {
+      cloudAvailable = false;
+      console.warn("PharmaAudit heartbeat failed:", error);
+      setState("offline");
+    }
+  }
+
+  async function initialize() {
+    try {
+      await global.PharmaAuditOfflineVault.initialize(pharmacyId);
+      if (!pharmacyId) {
+        setState("offline");
+        return;
+      }
+      await heartbeat();
+    } catch (error) {
+      console.error("Could not initialize the offline vault:", error);
+      setState("unavailable");
+    }
+  }
+
+  if (syncButton) {
+    syncButton.addEventListener("click", syncNow);
+  }
+
+  document.addEventListener(
+    "click",
+    (event) => {
+      const link = event.target.closest("a[href]");
+      if (!link || new URL(link.href, global.location.href).pathname !== "/signout/") {
+        return;
+      }
+      event.preventDefault();
+      global.PharmaAuditOfflineVault.logout()
+        .catch((error) => console.error("Could not clear offline tenant data:", error))
+        .finally(() => global.location.assign(link.href));
+    },
+    true
+  );
+
+  global.addEventListener("online", heartbeat);
+  global.addEventListener("offline", () => {
+    cloudAvailable = false;
+    setState("offline");
+  });
+
+  initialize();
+  global.setInterval(heartbeat, 15000);
+})(window);

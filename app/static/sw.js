@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pharmaudit-os-v1';
+const CACHE_NAME = 'pharmaudit-os-v2';
 const OFFLINE_URL = '/offline/';
 
 self.addEventListener('install', (event) => {
@@ -20,6 +20,18 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const requestUrl = new URL(event.request.url);
+  if (
+    requestUrl.origin === self.location.origin &&
+    (requestUrl.pathname === '/healthz/' ||
+      requestUrl.pathname === '/api/sync/pull/')
+  ) {
+    event.respondWith(
+      fetch(new Request(event.request, { cache: 'no-store' }))
+    );
+    return;
+  }
+
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request).catch(() => caches.match(OFFLINE_URL))

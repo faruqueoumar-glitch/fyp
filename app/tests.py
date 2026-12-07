@@ -768,6 +768,8 @@ class HybridSyncPullTests(TestCase):
         self.assertEqual(body['records']['pharmacysection'][0]['uuid'], str(self.section.uuid))
         self.assertEqual(body['branch_settings']['shop_name'], self.pharmacy.shop_name)
         self.assertEqual(response['Cache-Control'], 'no-store')
+        self.assertTrue(body['capability_payload']['dispense_stock'])
+        self.assertEqual(body['capability_payload']['role'], self.user.role)
 
         claims = signing.loads(
             body['capability_token'],
@@ -798,3 +800,13 @@ class HybridSyncPullTests(TestCase):
         response = self.client.get('/api/sync/pull/')
 
         self.assertEqual(response.status_code, 401)
+
+    def test_authenticated_layout_loads_offline_sync_client(self):
+        response = self.client.get('/dashboard/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="syncPill"')
+        self.assertContains(response, 'Sync Now')
+        self.assertContains(response, 'js/storage_adapter.js')
+        self.assertContains(response, 'js/offline_vault.js')
+        self.assertContains(response, 'js/sync_status.js')

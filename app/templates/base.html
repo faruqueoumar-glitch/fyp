@@ -62,110 +62,24 @@
   <body
     class="h-full font-sans antialiased text-slate-900 bg-slate-50 selection:bg-slate-900 selection:text-white"
   >
-    <!-- Manual Sync Button & Sync Status Pill -->
-    {% if request.resolver_match.url_name not in 'login register password_reset password_reset_done password_reset_confirm password_reset_complete account_guide' %}
-    <div id="syncPill" style="position: fixed; bottom: 18px; right: 20px; z-index: 9999; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9999px; background: rgba(15, 23, 42, 0.94); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22); font-size: 12px; font-weight: 600; letter-spacing: 0.01em;">
-      <span id="syncPillText" style="display: inline-flex; align-items: center; gap: 6px; color: #f8fafc;">
-        Local Offline
-        <svg id="syncIcon" style="width: 14px; height: 14px; color: #34d399;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-      </span>
+    {% if user.is_authenticated %}
+    <div
+      id="syncPill"
+      data-pharmacy-id="{{ active_pharmacy_id|default:'' }}{% if not active_pharmacy_id %}{{ request.user.pharmacy_id|default:'' }}{% endif %}"
+      role="status"
+      aria-live="polite"
+      style="position:fixed;top:64px;right:18px;z-index:9999;display:inline-flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9999px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;box-shadow:0 4px 14px rgba(15,23,42,.14);font-size:10px;font-weight:700;letter-spacing:.025em;"
+    >
+      <span id="syncPillText">OFFLINE MODE • SAVING LOCALLY</span>
       <button
         type="button"
         id="manual-sync-btn"
         data-cloud-url="https://pharmaauditos.pythonanywhere.com"
         data-device-id="{{ request.session.device_id|default:'desktop-local' }}"
-        data-pharmacy-id="{{ active_pharmacy_id|default:'' }}{% if not active_pharmacy_id and request.user.is_authenticated %}{{ request.user.pharmacy_id|default:'' }}{% endif %}"
-        onclick="handleManualSync(this, {
-          cloudUrl: this.dataset.cloudUrl,
-          deviceId: this.dataset.deviceId,
-          pharmacyId: this.dataset.pharmacyId
-        })"
-        style="padding: 3px 10px; border-radius: 9999px; background-color: #059669; color: #ffffff; font-size: 11px; font-weight: 700; border: none; cursor: pointer;"
-      >
-        Sync
-      </button>
+        style="padding:4px 9px;border-radius:9999px;background:#059669;color:#fff;font-size:10px;font-weight:700;border:0;cursor:pointer;"
+      >Sync Now</button>
     </div>
     {% endif %}
-
-    <script>
-    async function handleManualSync(buttonEl, opts) {
-      const cloudUrl = (opts && opts.cloudUrl) || "https://pharmaauditos.pythonanywhere.com";
-      const deviceId = (opts && opts.deviceId) || "desktop-local";
-      const pharmacyId = parseInt((opts && opts.pharmacyId) || "0", 10) || 0;
-      const lastSync = localStorage.getItem("pharma_last_sync_ts") || "";
-
-      const pill = document.getElementById("syncPill");
-      const pillText = document.getElementById("syncPillText");
-      const icon = document.getElementById("syncIcon");
-      const setStatus = (label, bg, fg, border, spinning = false) => {
-        if (pill) {
-          pill.style.backgroundColor = bg;
-          pill.style.color = fg;
-          pill.style.borderColor = border;
-        }
-        if (pillText) {
-          pillText.style.color = fg;
-          if (pillText.firstChild && pillText.firstChild.nodeType === Node.TEXT_NODE) {
-            pillText.firstChild.nodeValue = ` ${label} `;
-          }
-        }
-        if (icon) {
-          icon.classList.toggle("animate-spin", spinning);
-        }
-      };
-
-      const isDesktopBridge = Boolean(window.pywebview && window.pywebview.api && window.pywebview.api.sync_now);
-      if (!isDesktopBridge) {
-        setStatus("Checking Cloud...", "#e0f2fe", "#075985", "#38bdf8", true);
-        try {
-          const resp = await fetch(`/api/sync/status/?pharmacy_id=${pharmacyId}`, { credentials: "same-origin" });
-          const data = await resp.json();
-          if (resp.ok && data.status === "Synced") {
-            setStatus("Cloud Online — Synced", "#d1fae5", "#065f46", "#10b981", false);
-          } else {
-            setStatus(data.status || "Cloud Online", "#d1fae5", "#065f46", "#10b981", false);
-          }
-        } catch (err) {
-          setStatus("Cloud Status Unavailable", "#fef3c7", "#92400e", "#f59e0b", false);
-        }
-        return;
-      }
-
-      if (!pharmacyId) {
-        setStatus("No Active Pharmacy", "#fef3c7", "#92400e", "#f59e0b");
-        return;
-      }
-
-      const origBtnText = buttonEl.textContent.trim();
-      buttonEl.disabled = true;
-      buttonEl.textContent = "Syncing...";
-      setStatus("Syncing with Cloud DB...", "#e0f2fe", "#075985", "#38bdf8", true);
-
-      try {
-        const res = await window.pywebview.api.sync_now(cloudUrl, deviceId, pharmacyId, lastSync);
-        if (res && res.status === "ok") {
-          if (res.server_timestamp) {
-            localStorage.setItem("pharma_last_sync_ts", res.server_timestamp);
-          }
-          setStatus(`Synced (${res.pushed}↑ / ${res.pulled}↓)`, "#d1fae5", "#065f46", "#10b981", false);
-          if ((res.pulled || 0) > 0) {
-            setTimeout(() => window.location.reload(), 900);
-          }
-        } else if (res && res.status === "offline") {
-          setStatus("Offline — Saved Locally & Queued", "#fef3c7", "#92400e", "#f59e0b", false);
-        } else {
-          setStatus((res && res.error) || "Sync Required", "#ffe4e6", "#9f1239", "#f43f5e", false);
-        }
-      } catch (err) {
-        setStatus("Sync Error", "#ffe4e6", "#9f1239", "#f43f5e", false);
-      } finally {
-        buttonEl.disabled = false;
-        buttonEl.textContent = origBtnText;
-      }
-    }
-    </script>
 
     <!-- Flash Messages Toast System -->
     {% if messages %}
@@ -744,5 +658,10 @@
     </script>
 
       {% include 'includes/feedback_widget.html' %}
+    {% if user.is_authenticated %}
+    <script src="{% static 'js/storage_adapter.js' %}"></script>
+    <script src="{% static 'js/offline_vault.js' %}"></script>
+    <script src="{% static 'js/sync_status.js' %}"></script>
+    {% endif %}
   </body>
 </html>

@@ -312,24 +312,27 @@ class SyncPullView(View):
             for permission in permissions
             if request.user.has_permission(permission)
         })
+        capability_payload = {
+            "version": 1,
+            "user_id": request.user.pk,
+            "pharmacy_id": pharmacy_id,
+            "role": request.user.role,
+            "is_admin": bool(request.user.is_admin),
+            "is_superuser": bool(request.user.is_superuser),
+            "dispense_stock": "dispense_stock" in capabilities,
+            "capabilities": capabilities,
+            "issued_at": issued_at,
+            "expires_at": issued_at + 18 * 60 * 60,
+        }
         capability_token = signing.dumps(
-            {
-                "version": 1,
-                "user_id": request.user.pk,
-                "pharmacy_id": pharmacy_id,
-                "role": request.user.role,
-                "is_admin": bool(request.user.is_admin),
-                "is_superuser": bool(request.user.is_superuser),
-                "capabilities": capabilities,
-                "issued_at": issued_at,
-                "expires_at": issued_at + 18 * 60 * 60,
-            },
+            capability_payload,
             salt="app.offline-capabilities.v1",
         )
 
         response = JsonResponse({
             "records": records,
             "branch_settings": branch_settings,
+            "capability_payload": capability_payload,
             "capability_token": capability_token,
             "capability_token_expires_at": issued_at + 18 * 60 * 60,
             "pharmacy_id": pharmacy_id,
