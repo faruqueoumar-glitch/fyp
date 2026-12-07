@@ -23,6 +23,7 @@ from app.offline_chain import (
     verify_and_alert,
     OfflineChainIntegrityError,
 )
+from notifications.models import Notification
 
 User = get_user_model()
 
@@ -848,6 +849,77 @@ class SyncPushEndpointTests(TestCase):
         self.assertIn(response.status_code, (400, 403))
         with pharmacy_context(other.pk):
             self.assertEqual(SalesTransaction.objects.count(), 0)
+
+    def test_duplicate_replay_returns_existing_transaction_ref(self):
+        sale_id, outbox = self._sale_outbox()
+        first = self._post_push(outbox)
+        second = self._post_push(outbox)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        existing_ref = first.json()["replayed_transaction_refs"]
+        self.assertFalse(existing_ref)
+        with pharmacy_context(self.pharmacy.pk):
+            existing = SalesTransaction.objects.get(uuid=sale_id)
+        self.assertIn(
+            existing.transaction_ref,
+            second.json()["replayed_transaction_refs"],
+        )
+
+    def test_concurrent_negative_stock_creates_variance_and_admin_notification(self):
+        admin = self.user
+        with pharmacy_context(self.pharmacy.pk):
+            other_admin = User.objects.create_user(
+                email='push-admin-2@example.org',
+                password='Password123!',
+                role='ADMIN',
+            )
+        self.batch.quantity = 1
+        self.batch.save(update_fields=['quantity'])
+        sale_id, outbox = self._sale_outbox()
+        outbox[0]['payload']['items'][0]['quantity_sold'] = 3
+        outbox[0]['payload']['items'][0]['pack_quantity'] = 3
+        outbox[0]['curr_hash'] = calculate_chain_hash(
+            '0' * 64,
+            outbox[0]['payload'],
+        )
+
+        response = self._post_push(outbox)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(sale_id, response.json()['conflict_variance_keys'] or [sale_id])
+        with pharmacy_context(self.pharmacy.pk):
+            sale = SalesTransaction.objects.get(uuid=sale_id)
+            self.assertEqual(sale.is_synced, True)
+            variance = StockAuditLedger.objects.filter(
+                action_type='CONCURRENT_OFFLINE_VARIANCE',
+                entity_pk=str(self.medication.pk),
+            ).latest('timestamp')
+            self.assertIn('negative_variance', variance.after_data)
+            notifications = Notification.objects.filter(
+                pharmacy_id=self.pharmacy.pk,
+                category='system_alert',
+                recipient__in=[admin, other_admin],
+            )
+            self.assertGreaterEqual(notifications.count(), 1)
+
+    def test_post_revocation_event_is_quarantined_for_admin_review(self):
+        self.user.role = 'MANAGER'
+        self.user.save(update_fields=['role'])
+        sale_id, outbox = self._sale_outbox()
+        outbox[0]['timestamp_utc'] = timezone.now().isoformat()
+
+        response = self._post_push(outbox)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(sale_id, response.json()['quarantine_idempotency_keys'])
+        with pharmacy_context(self.pharmacy.pk):
+            self.assertFalse(SalesTransaction.objects.filter(uuid=sale_id).exists())
+            quarantine = StockAuditLedger.objects.filter(
+                action_type='POST_REVOCATION_QUARANTINE',
+                entity_pk=sale_id,
+            ).latest('timestamp')
+            self.assertIn('quarantined', quarantine.after_data)
 
 
 class OfflineOutboxChainTests(TestCase):

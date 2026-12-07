@@ -740,6 +740,10 @@ class StockAuditLedger(PharmacyOwnedModel):
         ('USER_LOGIN', 'User Session Login'),
         ('CONFIG_CHANGE', 'System Configuration Change'),
         ('QUARANTINE', 'Expired Batch Isolation'),
+        ('CONCURRENT_OFFLINE_VARIANCE', 'Concurrent Offline Stock Variance'),
+        ('POST_REVOCATION_QUARANTINE', 'Post-Revocation Event Quarantine'),
+        ('ROLE_CHANGE', 'User Role Change'),
+        ('USER_UPDATE', 'User Account Update'),
     )
 
     transaction_id = models.CharField(max_length=64, editable=False)

@@ -130,6 +130,9 @@ class SyncPushView(View):
         acked = {"medication": [], "medicationbatch": [], "salestransaction": []}
         acked_idempotency_keys = []
         replayed_idempotency_keys = []
+        quarantine_idempotency_keys = []
+        conflict_variance_keys = []
+        replayed_transaction_refs = []
 
         with pharmacy_context(pharmacy_id), db_transaction.atomic():
             for event in sorted(
@@ -146,16 +149,23 @@ class SyncPushView(View):
                 if not key:
                     raise ValueError("Outbox event idempotency_key is required")
                 event_type = str(event.get("event_type") or "")
-                replayed = self._process_outbox_event(
+                result = self._process_outbox_event(
                     event,
                     pharmacy_id,
                     device_id,
                     request,
                     audit_entries,
                 )
-                acked_idempotency_keys.append(key)
-                if replayed:
+                if isinstance(result, dict) and result.get("replayed"):
                     replayed_idempotency_keys.append(key)
+                    if result.get("transaction_ref"):
+                        replayed_transaction_refs.append(result["transaction_ref"])
+                if isinstance(result, dict) and result.get("quarantined"):
+                    quarantine_idempotency_keys.append(key)
+                else:
+                    acked_idempotency_keys.append(key)
+                if isinstance(result, dict) and result.get("variance"):
+                    conflict_variance_keys.append(key)
 
             for rec in tables.get("medication", []):
                 uid = self._sync_medication(rec, pharmacy_id, device_id, audit_entries)
@@ -191,10 +201,99 @@ class SyncPushView(View):
             "acked_uuids": acked["salestransaction"],
             "acked_idempotency_keys": acked_idempotency_keys,
             "replayed_idempotency_keys": replayed_idempotency_keys,
+            "replayed_transaction_refs": replayed_transaction_refs,
+            "quarantine_idempotency_keys": quarantine_idempotency_keys,
+            "conflict_variance_keys": conflict_variance_keys,
             "device_id": device_id,
             "pharmacy_id": pharmacy_id,
             "server_timestamp": timezone.now().isoformat(),
         })
+
+    def _quarantine_post_revocation_event(
+        self,
+        event,
+        pharmacy_id,
+        request,
+        permission_name,
+        idempotency_key,
+    ):
+        user = request.user
+        if user.is_authenticated and user.has_permission(permission_name):
+            return None
+
+        event_timestamp = _parse_ts(event.get("timestamp_utc"))
+        revoked_before_event = not (
+            user.is_authenticated and user.has_permission(permission_name)
+        )
+        if event_timestamp:
+            role_changes = StockAuditLedger.objects.filter(
+                pharmacy_id=pharmacy_id,
+                affected_entity="User",
+                entity_pk=str(user.pk),
+                action_type__in=("ROLE_CHANGE", "USER_UPDATE"),
+                timestamp__lte=event_timestamp,
+            ).order_by("-timestamp", "-id")
+            for change in role_changes:
+                try:
+                    after_data = json.loads(change.after_data or "{}")
+                    role = str(after_data.get("new_role") or after_data.get("role") or "")
+                    if role:
+                        if role == "ADMIN":
+                            return None
+                        if role == "PHARMACIST" and permission_name == "dispense_stock":
+                            return None
+                except (json.JSONDecodeError, TypeError):
+                    pass
+
+        if not revoked_before_event:
+            return None
+
+        message = (
+            f"Outbox event {idempotency_key} quarantined: "
+            f"{user.email} lacks '{permission_name}' permission for event timestamp "
+            f"{event.get('timestamp_utc')}"
+        )
+        ledger = StockAuditLedger.objects.create(
+            pharmacy_id=pharmacy_id,
+            transaction_id=f"QUARANTINE-{idempotency_key}",
+            device_id=str(event.get("device_id") or ""),
+            user_identity=user.email if user.is_authenticated else "offline-sync",
+            action_type="POST_REVOCATION_QUARANTINE",
+            affected_entity="OfflineOutbox",
+            entity_pk=idempotency_key,
+            before_data="{}",
+            after_data=json.dumps({
+                "idempotency_key": idempotency_key,
+                "event_type": event.get("event_type"),
+                "event_timestamp_utc": event.get("timestamp_utc"),
+                "user_id": user.pk,
+                "required_permission": permission_name,
+                "quarantined": True,
+            }),
+            reason=message,
+        )
+
+        try:
+            from notifications.notification_services import NotificationService
+            admins = CustomUser._base_manager.filter(
+                pharmacy_id=pharmacy_id,
+                is_active=True,
+            ).filter(role="ADMIN") | CustomUser._base_manager.filter(
+                pharmacy_id=pharmacy_id,
+                is_active=True,
+                is_superuser=True,
+            )
+            NotificationService.send_bulk_notification(
+                recipients=admins,
+                actor=user if user.is_authenticated else None,
+                title="URGENT: Offline event quarantined",
+                message=message,
+                target_obj=ledger,
+                category="system_alert",
+            )
+        except Exception:
+            pass
+        return message
 
     def _process_outbox_event(self, event, pharmacy_id, device_id, request, audit_entries):
         event_type = str(event.get("event_type") or "")
@@ -206,11 +305,31 @@ class SyncPushView(View):
             try:
                 sale_uuid_obj = uuid.UUID(sale_uuid)
             except (ValueError, TypeError, AttributeError):
-                return False
+                return {"replayed": False, "quarantined": False, "variance": False}
 
             existing = SalesTransaction.objects.filter(uuid=sale_uuid_obj, pharmacy_id=pharmacy_id).first()
             if existing:
-                return True
+                return {
+                    "replayed": True,
+                    "quarantined": False,
+                    "variance": False,
+                    "transaction_ref": existing.transaction_ref,
+                }
+
+            quarantine = self._quarantine_post_revocation_event(
+                event,
+                pharmacy_id,
+                request,
+                "dispense_stock",
+                idempotency_key,
+            )
+            if quarantine:
+                return {
+                    "replayed": False,
+                    "quarantined": True,
+                    "variance": False,
+                    "message": quarantine,
+                }
 
             items = payload.get("items") if isinstance(payload.get("items"), list) else []
             if not items:
@@ -261,6 +380,7 @@ class SyncPushView(View):
             total_amount = Decimal("0")
             total_discount = Decimal("0")
             today = timezone.now().date()
+            sale_has_variance = False
 
             for item in items:
                 medication_uuid = str(item.get("medication_uuid") or "")
@@ -281,11 +401,7 @@ class SyncPushView(View):
                     ).order_by("expiry_date", "id")
                 )
                 available = sum(batch.quantity for batch in active_batches)
-                if requested > available:
-                    raise ValueError(
-                        f"Insufficient non-expired stock for {medication.name}: "
-                        f"available {available}, requested {requested}"
-                    )
+                negative_variance = max(0, requested - available)
 
                 remaining = requested
                 batch_details = []
@@ -302,6 +418,12 @@ class SyncPushView(View):
                         "expiry_date": str(batch.expiry_date),
                         "deducted_qty": deducted,
                     })
+                if negative_variance:
+                    sale_has_variance = True
+                    variance_batch = active_batches[-1] if active_batches else None
+                    if variance_batch:
+                        variance_batch.quantity = 0
+                        variance_batch.save(update_fields=["quantity", "updated_at"])
 
                 pack_quantity = int(item.get("pack_quantity") or 1)
                 if pack_quantity <= 0:
@@ -363,6 +485,51 @@ class SyncPushView(View):
                     }),
                     reason=f"Offline POS sale synced: {sales_tx.transaction_ref}",
                 )
+                if negative_variance:
+                    variance_ledger = StockAuditLedger.objects.create(
+                        pharmacy_id=pharmacy_id,
+                        transaction_id=f"VARIANCE-{idempotency_key}-{medication.pk}",
+                        device_id=device_id,
+                        user_identity=request.user.email if request.user.is_authenticated else "offline-sync",
+                        action_type="CONCURRENT_OFFLINE_VARIANCE",
+                        affected_entity="Medication",
+                        entity_pk=str(medication.pk),
+                        before_data=json.dumps({
+                            "available_stock": available,
+                            "requested": requested,
+                        }),
+                        after_data=json.dumps({
+                            "negative_variance": negative_variance,
+                            "recorded_sale": sales_tx.transaction_ref,
+                            "batch_number": batch_details[-1]["batch_number"] if batch_details else None,
+                        }),
+                        reason=(
+                            f"URGENT concurrent offline variance: sale {sales_tx.transaction_ref} "
+                            f"requested {requested} units with {available} available "
+                            f"(negative variance {negative_variance})."
+                        ),
+                    )
+                    try:
+                        from notifications.notification_services import NotificationService
+                        admins = CustomUser._base_manager.filter(
+                            pharmacy_id=pharmacy_id,
+                            is_active=True,
+                            role="ADMIN",
+                        ) | CustomUser._base_manager.filter(
+                            pharmacy_id=pharmacy_id,
+                            is_active=True,
+                            is_superuser=True,
+                        )
+                        NotificationService.send_bulk_notification(
+                            recipients=admins,
+                            actor=request.user if request.user.is_authenticated else None,
+                            title="URGENT: Concurrent offline stock variance",
+                            message=variance_ledger.reason,
+                            target_obj=variance_ledger,
+                            category="system_alert",
+                        )
+                    except Exception:
+                        pass
 
             sales_tx.total_amount_naira = total_amount
             sales_tx.discount_amount_naira = total_discount
@@ -373,13 +540,24 @@ class SyncPushView(View):
                 "device_id",
                 "updated_at",
             ])
-            return False
+            return {
+                "replayed": False,
+                "quarantined": False,
+                "variance": sale_has_variance,
+                "transaction_ref": sales_tx.transaction_ref,
+            }
 
         if event_type == "CONTROLLED_REGISTER_ENTRY":
             sale_key = str(payload.get("sale_idempotency_key") or "")
             if sale_key:
-                return SalesTransaction.objects.filter(uuid=sale_key, pharmacy_id=pharmacy_id).exists()
-            return True
+                existing = SalesTransaction.objects.filter(uuid=sale_key, pharmacy_id=pharmacy_id).first()
+                return {
+                    "replayed": bool(existing),
+                    "quarantined": False,
+                    "variance": False,
+                    "transaction_ref": existing.transaction_ref if existing else None,
+                }
+            return {"replayed": True, "quarantined": False, "variance": False}
 
         if event_type == "STOCK_ADJUSTMENT":
             transaction_id = f"OUTBOX-ADJUST-{idempotency_key}"
@@ -388,7 +566,22 @@ class SyncPushView(View):
                 transaction_id=transaction_id,
             ).first()
             if existing:
-                return True
+                return {"replayed": True, "quarantined": False, "variance": False}
+
+            quarantine = self._quarantine_post_revocation_event(
+                event,
+                pharmacy_id,
+                request,
+                "record_stock_adjustment",
+                idempotency_key,
+            )
+            if quarantine:
+                return {
+                    "replayed": False,
+                    "quarantined": True,
+                    "variance": False,
+                    "message": quarantine,
+                }
 
             medication_id = int(payload.get("medication_id") or 0)
             medication = Medication.objects.filter(id=medication_id, pharmacy_id=pharmacy_id).first()
@@ -433,9 +626,13 @@ class SyncPushView(View):
                     }),
                     reason=f"Offline stock adjustment synced: {payload.get('reason') or ''}",
                 )
-            return False
+            return {
+                "replayed": False,
+                "quarantined": False,
+                "variance": False,
+            }
 
-        return False
+        return {"replayed": False, "quarantined": False, "variance": False}
 
     def _sync_medication(self, rec, pharmacy_id, device_id, audit_entries):
         uid = rec.get("uuid")

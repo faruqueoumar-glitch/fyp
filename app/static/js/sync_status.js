@@ -58,6 +58,22 @@
         border: "#f43f5e",
       },
     },
+    quarantine: {
+      label: "QUARANTINED • ADMIN REVIEW REQUIRED",
+      colors: {
+        background: "#fee2e2",
+        foreground: "#991b1b",
+        border: "#ef4444",
+      },
+    },
+    variance: {
+      label: "SYNCED • STOCK VARIANCE ALERTED",
+      colors: {
+        background: "#ffedd5",
+        foreground: "#9a3412",
+        border: "#fb923c",
+      },
+    },
   };
 
   function setState(state, pendingCount) {
@@ -161,6 +177,17 @@
             pharmacyId,
             acknowledged
           );
+        }
+        if (
+          Array.isArray(pushPayload.quarantine_idempotency_keys) &&
+          pushPayload.quarantine_idempotency_keys.length
+        ) {
+          setState("quarantine");
+        } else if (
+          Array.isArray(pushPayload.conflict_variance_keys) &&
+          pushPayload.conflict_variance_keys.length
+        ) {
+          setState("variance");
         }
       }
 
