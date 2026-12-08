@@ -362,9 +362,17 @@
       </span>
 <!-- Service Worker Registration -->
     <script>
-    // Register service worker for PWA offline support
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
+    window.addEventListener('load', async () => {
+      if ('caches' in window) {
+        await Promise.all(
+          ['pharmaaudit-v1', 'pharmaaudit-v2'].map(name =>
+            caches.delete(name).catch(error => {
+              console.error(`Could not remove legacy cache ${name}:`, error);
+            })
+          )
+        );
+      }
+      if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js')
           .then(registration => {
             console.log('SW registered: ', registration);
@@ -372,8 +380,8 @@
           .catch(registrationError => {
             console.error('SW registration failed: ', registrationError);
           });
-      });
-    }
+      }
+    });
     </script>
 
     <!-- Form Draft Recovery via localStorage -->

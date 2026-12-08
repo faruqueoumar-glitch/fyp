@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from unittest.mock import Mock, patch
 from decimal import Decimal
 from datetime import timedelta
@@ -759,6 +760,112 @@ class DispensingBuyerPricingTests(TestCase):
             self.medication.pk,
         )
 
+    def test_form_encoded_cart_add_returns_json_when_requested(self):
+        response = self.client.post(
+            reverse('cart_add_item'),
+            {
+                'medication_id': str(self.medication.id),
+                'quantity': '1',
+                'pack_tier': 'SACHET',
+            },
+            HTTP_ACCEPT='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        payload = response.json()
+        self.assertTrue(payload['success'])
+        self.assertEqual(payload['items'][0]['name'], self.medication.name)
+        self.assertEqual(payload['items'][0]['pack_tier'], 'SACHET')
+
+    def test_cart_update_remove_and_checkout_support_form_and_json_requests(self):
+        second_medication = Medication.objects.create(
+            name='Second Dispensing Medicine',
+            sku='DISPENSE-002',
+            unit='Capsules',
+            selling_price_per_unit=Decimal('12.00'),
+        )
+        second_batch = MedicationBatch.objects.create(
+            medication=second_medication,
+            batch_number='SECOND-FEFO',
+            initial_quantity=5,
+            quantity=5,
+            manufacture_date=timezone.now().date() - timedelta(days=10),
+            expiry_date=timezone.now().date() + timedelta(days=30),
+        )
+        self._post_json(reverse('cart_add_item'), {
+            'medication_id': self.medication.pk,
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+        })
+        self._post_json(reverse('cart_add_item'), {
+            'medication_id': second_medication.pk,
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+        })
+
+        first_cart_key = f'{self.medication.pk}:UNIT'
+        second_cart_key = f'{second_medication.pk}:UNIT'
+        update_form_response = self.client.post(
+            reverse('cart_update_item'),
+            {'cart_key': first_cart_key, 'quantity': '2'},
+        )
+        self.assertRedirects(update_form_response, reverse('fefo_dispense'))
+
+        update_json_response = self._post_json(reverse('cart_update_item'), {
+            'cart_key': first_cart_key,
+            'quantity': 1,
+        })
+        self.assertEqual(update_json_response.status_code, 200)
+        self.assertEqual(
+            next(
+                item for item in update_json_response.json()['items']
+                if item['cart_key'] == first_cart_key
+            )['pack_quantity'],
+            1,
+        )
+
+        remove_form_response = self.client.post(
+            reverse('cart_remove_item'),
+            {'cart_key': second_cart_key},
+        )
+        self.assertRedirects(remove_form_response, reverse('fefo_dispense'))
+        self._post_json(reverse('cart_add_item'), {
+            'medication_id': second_medication.pk,
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+        })
+        remove_json_response = self._post_json(reverse('cart_remove_item'), {
+            'cart_key': second_cart_key,
+        })
+        self.assertEqual(remove_json_response.status_code, 200)
+        self.assertTrue(remove_json_response.json()['success'])
+        self.assertEqual(
+            [item['cart_key'] for item in remove_json_response.json()['items']],
+            [first_cart_key],
+        )
+
+        checkout_response = self.client.post(
+            reverse('checkout_and_dispense'),
+            {
+                'patient_info': '',
+                'patient_id_or_phone': '',
+                'payment_method': 'CASH',
+            },
+        )
+        self.assertRedirects(checkout_response, reverse('fefo_dispense'))
+
+        empty_cart = self.client.get(reverse('cart_get_contents')).json()
+        self.assertEqual(empty_cart['items'], [])
+        self.first_batch.refresh_from_db()
+        second_batch.refresh_from_db()
+        self.assertEqual(self.first_batch.quantity, 1)
+        self.assertEqual(second_batch.quantity, 5)
+        self.assertTrue(StockAuditLedger.objects.filter(
+            action_type='DISPENSE_FEFO',
+            affected_entity='Medication',
+            entity_pk=str(self.medication.pk),
+        ).exists())
+
     def test_cart_add_preserves_sachet_and_wholesale_selection(self):
         for tier_key in ('pack_tier', 'package_tier', 'tier'):
             with self.subTest(tier_key=tier_key):
@@ -835,6 +942,59 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertContains(dispensing_page, 'processOfflineCheckout')
         self.assertContains(dispensing_page, 'Offline Verified — Pending Cloud Sync')
 
+    def test_pharmacist_can_submit_dispense_form_and_see_cart_in_json_and_page(self):
+        pharmacist = User.objects.create_user(
+            email='dispensing-pharmacist@example.org',
+            password='Password123!',
+            role='PHARMACIST',
+        )
+        self.client.force_login(pharmacist)
+
+        page = self.client.get(reverse('fefo_dispense'))
+        self.assertEqual(page.status_code, 200)
+        form_match = re.search(
+            rf'<form[^>]+action="{re.escape(reverse("cart_add_item"))}"[^>]*>(.*?)</form>',
+            page.content.decode(),
+            re.DOTALL,
+        )
+        self.assertIsNotNone(form_match, 'Medication card should contain a real cart-add form.')
+        form_html = form_match.group(1)
+        self.assertIn('name="csrfmiddlewaretoken"', form_html)
+        self.assertIn(f'name="medication_id" value="{self.medication.id}"', form_html)
+        self.assertIn('name="quantity" value="1"', form_html)
+        self.assertIn('name="pack_tier"', form_html)
+        csrf_match = re.search(
+            r'name="csrfmiddlewaretoken" value="([^"]+)"',
+            form_html,
+        )
+        self.assertIsNotNone(csrf_match, 'Cart-add form should render a CSRF token.')
+
+        response = self.client.post(
+            reverse('cart_add_item'),
+            {
+                'csrfmiddlewaretoken': csrf_match.group(1),
+                'medication_id': str(self.medication.id),
+                'quantity': '1',
+                'pack_tier': 'SACHET',
+            },
+        )
+        self.assertRedirects(response, reverse('fefo_dispense'))
+
+        cart_contents = self.client.get(
+            reverse('cart_get_contents'),
+            HTTP_ACCEPT='application/json',
+        ).json()
+        self.assertEqual(cart_contents['items'][0]['name'], self.medication.name)
+        self.assertEqual(cart_contents['items'][0]['pack_tier'], 'SACHET')
+        self.assertEqual(cart_contents['items'][0]['pack_quantity'], 1)
+
+        rendered_page = self.client.get(reverse('fefo_dispense'))
+        self.assertContains(
+            rendered_page,
+            f'data-cart-key="{self.medication.id}:SACHET"',
+        )
+        self.assertContains(rendered_page, f'{self.medication.name} x 1')
+
     def test_checkout_records_buyer_discount_and_fefo_batches(self):
         self._post_json('/dispense/cart/add/', {
             'medication_id': self.medication.pk,
@@ -849,10 +1009,19 @@ class DispensingBuyerPricingTests(TestCase):
         })
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['total_amount_naira'], '45.00')
-        self.assertEqual(response.json()['discount_amount_naira'], '15.00')
+        checkout_data = response.json()
+        self.assertEqual(checkout_data['total_amount_naira'], '45.00')
+        self.assertEqual(checkout_data['discount_amount_naira'], '15.00')
+        self.assertEqual(checkout_data['cart_contents']['items'], [])
+        self.assertEqual(
+            checkout_data['receipt_url'],
+            reverse('sales_receipt', kwargs={
+                'transaction_ref': checkout_data['transaction_ref'],
+            }),
+        )
+        self.assertTrue(checkout_data['ledger_entries'])
         sales_transaction = SalesTransaction.objects.get(
-            transaction_ref=response.json()['transaction_ref']
+            transaction_ref=checkout_data['transaction_ref']
         )
         item = SalesTransactionItem.objects.get(sales_transaction=sales_transaction)
         self.assertEqual(sales_transaction.buyer_type, 'WHOLESALE')

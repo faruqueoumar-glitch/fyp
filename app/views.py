@@ -17,6 +17,7 @@ from django.db import transaction
 from django.db.models import Q, Sum, F, Count
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
+from django.urls import reverse
 from django.utils import timezone
 
 from .forms import (
@@ -66,7 +67,7 @@ def log_audit_trail(request, action_type, affected_entity, entity_pk, before_dat
     user_id = request.user.email if (request and request.user and request.user.is_authenticated) else "system"
     ip = request.META.get('REMOTE_ADDR') if request else None
     
-    StockAuditLedger.objects.create(
+    return StockAuditLedger.objects.create(
         user_identity=user_id,
         action_type=action_type,
         affected_entity=affected_entity,
@@ -1548,10 +1549,13 @@ def fefo_dispense_view(request):
     today_units_total = SalesTransactionItem.objects.filter(sales_transaction__created_at__gte=today_start).aggregate(Sum('quantity_sold'))['quantity_sold__sum'] or 0
     
     recent_sales = SalesTransaction.objects.all().prefetch_related('items__medication', 'pharmacist').order_by('-created_at')[:15]
+    initial_cart_response = cart_get_contents(request)
+    initial_cart_contents = json.loads(initial_cart_response.content.decode('utf-8'))
     
     context = {
         'medications': medications,
         'catalog_json': json.dumps(catalog),
+        'initial_cart_contents': initial_cart_contents,
         'today_sales_total': float(today_sales_total),
         'today_tx_count': today_tx_count,
         'today_units_total': today_units_total,
@@ -1667,12 +1671,52 @@ def _reprice_cart(cart, buyer_type):
 
 @require_permission('dispense_stock')
 def cart_add_item(request):
-    """AJAX endpoint to add a medication in Unit, Sachet, or Carton tier to session cart."""
+    """Add an item from a form or JSON request and return/redirect with current cart state."""
+    wants_json = (
+        request.headers.get('x-requested-with', '').lower() == 'xmlhttprequest'
+        or 'application/json' in request.headers.get('accept', '').lower()
+        or request.content_type == 'application/json'
+    )
+
+    def respond(payload, status=200, message_level='success'):
+        if wants_json:
+            return JsonResponse(payload, status=status)
+        message = payload.get('message') or payload.get('error')
+        if message:
+            getattr(messages, message_level)(request, message)
+        return redirect('fefo_dispense')
+
     if request.method != 'POST':
-        return JsonResponse({'error': 'Invalid request method'}, status=400)
+        return respond(
+            {'success': False, 'error': 'Invalid request method'},
+            status=400,
+            message_level='error',
+        )
 
     try:
-        data = json.loads(request.body)
+        if request.content_type == 'application/json':
+            data = json.loads(request.body)
+        else:
+            data = request.POST
+        if not isinstance(data, dict) and not hasattr(data, 'get'):
+            raise ValueError('Request data must be an object or form submission.')
+
+        request_id = str(data.get('request_id') or '').strip()
+        processed_request_ids = request.session.get('_dispense_cart_add_request_ids', [])
+        if not isinstance(processed_request_ids, list):
+            processed_request_ids = []
+        if request_id and request_id in processed_request_ids:
+            cart_response = cart_get_contents(request)
+            cart_payload = json.loads(cart_response.content.decode('utf-8'))
+            if cart_response.status_code != 200:
+                raise ValueError(cart_payload.get('error', 'Unable to load the cart.'))
+            cart_payload.update({
+                'success': True,
+                'message': 'This cart request was already processed.',
+                'duplicate': True,
+            })
+            return respond(cart_payload, message_level='info')
+
         medication_id = data.get('medication_id')
         pack_quantity = int(data.get('quantity', 1))
         raw_pack_tier = next(
@@ -1748,16 +1792,31 @@ def cart_add_item(request):
         request.session['cart'] = cart
         request.session.modified = True
 
-        return JsonResponse({
+        if request_id:
+            request.session['_dispense_cart_add_request_ids'] = (
+                processed_request_ids + [request_id]
+            )[-32:]
+            request.session.modified = True
+
+        cart_response = cart_get_contents(request)
+        cart_payload = json.loads(cart_response.content.decode('utf-8'))
+        if cart_response.status_code != 200:
+            raise ValueError(cart_payload.get('error', 'Unable to load the updated cart.'))
+        cart_payload.update({
             'success': True,
             'message': f'Added {pack_quantity} {tier.title()}(s) of {medication.name} to cart',
             'pack_tier': cart[cart_key]['pack_tier'],
             'cart_count': sum(int(item.get('base_units', item.get('quantity', 0))) for item in cart.values()),
-            'unique_items': len(cart)
+            'unique_items': len(cart),
         })
+        return respond(cart_payload)
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+        return respond(
+            {'success': False, 'error': str(e) or 'Unable to add medication to cart.'},
+            status=400,
+            message_level='error',
+        )
 
 
 @require_permission('dispense_stock')
@@ -1784,40 +1843,102 @@ def cart_set_buyer_type(request):
         return JsonResponse({'error': str(e)}, status=400)
 
 
+def _dispense_wants_json(request):
+    return (
+        request.headers.get('x-requested-with', '').lower() == 'xmlhttprequest'
+        or 'application/json' in request.headers.get('accept', '').lower()
+        or request.content_type == 'application/json'
+    )
+
+
+def _dispense_request_data(request):
+    if request.content_type == 'application/json':
+        data = json.loads(request.body)
+    else:
+        data = request.POST
+    if not hasattr(data, 'get'):
+        raise ValueError('Request data must be an object or form submission.')
+    return data
+
+
+def _respond_dispense_action(request, payload, status=200):
+    if _dispense_wants_json(request):
+        return JsonResponse(payload, status=status)
+    message = payload.get('message') or payload.get('error')
+    if message:
+        if payload.get('success'):
+            messages.success(request, message)
+        else:
+            messages.error(request, message)
+    return redirect('fefo_dispense')
+
+
+def _dispense_cart_payload(request):
+    response = cart_get_contents(request)
+    payload = json.loads(response.content.decode('utf-8'))
+    if response.status_code != 200:
+        raise ValueError(payload.get('error', 'Unable to load the updated cart.'))
+    return payload
+
+
 @require_permission('dispense_stock')
 def cart_update_item(request):
-    """AJAX endpoint to update cart item pack quantity."""
+    """Update an item from a form or JSON request and return/redirect with the cart."""
     if request.method != 'POST':
-        return JsonResponse({'error': 'Invalid request method'}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': 'Invalid request method'},
+            status=400,
+        )
 
     try:
-        data = json.loads(request.body)
-        cart_key = str(data.get('cart_key') or data.get('medication_id'))
+        data = _dispense_request_data(request)
+        cart_key = str(data.get('cart_key') or data.get('medication_id') or '').strip()
+        if not cart_key:
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Cart item is required.'},
+                status=400,
+            )
         pack_quantity = int(data.get('quantity', 0))
 
         if 'cart' not in request.session:
-            return JsonResponse({'error': 'Cart is empty'}, status=400)
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Cart is empty'},
+                status=400,
+            )
 
         cart = request.session['cart']
         if cart_key not in cart:
-            return JsonResponse({'error': 'Item not in cart'}, status=404)
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Item not in cart'},
+                status=404,
+            )
 
         buyer_type = _normalize_buyer_type(
             request.session.get('buyer_type') or cart[cart_key].get('buyer_type') or 'RETAIL'
         )
         if buyer_type is None:
-            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Buyer type must be RETAIL or WHOLESALE.'},
+                status=400,
+            )
 
         if pack_quantity <= 0:
             del cart[cart_key]
             request.session['cart'] = cart
             request.session.modified = True
-            return JsonResponse({
+            payload = _dispense_cart_payload(request)
+            payload.update({
                 'success': True,
                 'message': 'Item removed from cart',
                 'cart_count': sum(int(item.get('base_units', item.get('quantity', 0))) for item in cart.values()),
-                'unique_items': len(cart)
+                'unique_items': len(cart),
             })
+            return _respond_dispense_action(request, payload)
 
         entry = cart[cart_key]
         medication = get_object_or_404(Medication, id=entry['medication_id'])
@@ -1834,7 +1955,7 @@ def cart_update_item(request):
             if k != cart_key and int(v.get('medication_id', 0)) == medication.id
         )
         if other_units + new_base_units > available_stock:
-            return JsonResponse({
+            return _respond_dispense_action(request, {
                 'error': f'Cannot set {pack_quantity} pack(s) ({new_base_units} {medication.unit}). Only {available_stock} non-expired units available.',
                 'available': available_stock
             }, status=400)
@@ -1847,50 +1968,78 @@ def cart_update_item(request):
         request.session['cart'] = cart
         request.session.modified = True
 
-        return JsonResponse({
+        payload = _dispense_cart_payload(request)
+        payload.update({
             'success': True,
             'message': 'Cart updated successfully',
             'cart_count': sum(int(item.get('base_units', item.get('quantity', 0))) for item in cart.values()),
-            'unique_items': len(cart)
+            'unique_items': len(cart),
         })
+        return _respond_dispense_action(request, payload)
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': str(e) or 'Unable to update cart item.'},
+            status=400,
+        )
 
 
 @require_permission('dispense_stock')
 def cart_remove_item(request):
-    """AJAX endpoint to remove item from cart."""
+    """Remove an item from a form or JSON request and return/redirect with the cart."""
     if request.method != 'POST':
-        return JsonResponse({'error': 'Invalid request method'}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': 'Invalid request method'},
+            status=400,
+        )
 
     try:
-        data = json.loads(request.body)
-        medication_id = data.get('medication_id')
+        data = _dispense_request_data(request)
+        cart_key = str(data.get('cart_key') or data.get('medication_id') or '').strip()
+        if not cart_key:
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Cart item is required.'},
+                status=400,
+            )
 
         if 'cart' not in request.session:
-            return JsonResponse({'error': 'Cart is empty'}, status=400)
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Cart is empty'},
+                status=400,
+            )
 
         cart = request.session['cart']
-        med_id_str = str(medication_id)
+        if cart_key not in cart:
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Item not found in cart'},
+                status=404,
+            )
 
-        if med_id_str in cart:
-            med_name = cart[med_id_str]['name']
-            del cart[med_id_str]
-            request.session['cart'] = cart
-            request.session.modified = True
+        med_name = cart[cart_key].get('name', 'Medication')
+        del cart[cart_key]
+        request.session['cart'] = cart
+        request.session.modified = True
 
-            return JsonResponse({
-                'success': True,
-                'message': f'Removed {med_name} from cart',
-                'cart_count': sum(item['quantity'] for item in cart.values()),
-                'unique_items': len(cart)
-            })
-
-        return JsonResponse({'error': 'Item not found in cart'}, status=404)
+        payload = _dispense_cart_payload(request)
+        payload.update({
+            'success': True,
+            'message': f'Removed {med_name} from cart',
+            'cart_count': sum(int(item.get('base_units', item.get('quantity', 0))) for item in cart.values()),
+            'unique_items': len(cart),
+        })
+        return _respond_dispense_action(request, payload)
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': str(e) or 'Unable to remove cart item.'},
+            status=400,
+        )
 
 
 @require_permission('dispense_stock')
@@ -2003,31 +2152,54 @@ def checkout_and_dispense(request):
     """Finalize sale: create SalesTransaction, perform FEFO dispensing, update stock, log immutable audit trail."""
     active_pharmacy_id = getattr(request, 'pharmacy_id', None) or getattr(request.user, 'pharmacy_id', None)
     if not active_pharmacy_id:
-        return JsonResponse({'error': 'No active pharmacy context found for this account.'}, status=403)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': 'No active pharmacy context found for this account.'},
+            status=403,
+        )
     if request.method != 'POST':
-        return JsonResponse({'error': 'Invalid request method'}, status=400)
-
-    if 'cart' not in request.session or not request.session['cart']:
-        return JsonResponse({'error': 'Cart is currently empty. Please add medications before checkout.'}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': 'Invalid request method'},
+            status=400,
+        )
 
     try:
-        data = json.loads(request.body)
-        patient_info = data.get('patient_info', '').strip()
-        patient_id_or_phone = data.get('patient_id_or_phone', '').strip()
-        prescriber_name = data.get('prescriber_name', '').strip()
-        prescriber_reg_no = data.get('prescriber_reg_no', '').strip()
-        health_facility = data.get('health_facility', '').strip()
-        payment_method = data.get('payment_method', 'CASH').strip()
+        data = _dispense_request_data(request)
+        cart = request.session.get('cart', {})
+        if not cart:
+            return _respond_dispense_action(
+                request,
+                {
+                    'success': False,
+                    'error': 'Cart is currently empty. Please add medications before checkout.',
+                },
+                status=400,
+            )
+
+        def text_value(key, default=''):
+            value = data.get(key, default)
+            return str(value if value is not None else '').strip()
+
+        patient_info = text_value('patient_info')
+        patient_id_or_phone = text_value('patient_id_or_phone')
+        prescriber_name = text_value('prescriber_name')
+        prescriber_reg_no = text_value('prescriber_reg_no')
+        health_facility = text_value('health_facility')
+        payment_method = text_value('payment_method', 'CASH') or 'CASH'
         if payment_method == 'POS':
             payment_method = 'POS_CARD'
         buyer_type = _normalize_buyer_type(
-            data.get('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
+            text_value('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
         )
         if buyer_type is None:
-            return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
-        notes = data.get('notes', '').strip()
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Buyer type must be RETAIL or WHOLESALE.'},
+                status=400,
+            )
+        notes = text_value('notes')
 
-        cart = request.session['cart']
         request.session['buyer_type'] = buyer_type
         today = timezone.now().date()
 
@@ -2035,14 +2207,25 @@ def checkout_and_dispense(request):
         restricted_meds = list(Medication.objects.filter(id__in=med_ids, drug_schedule__in=['POM', 'CONTROLLED']))
         if restricted_meds:
             if not patient_info or not patient_id_or_phone:
-                return JsonResponse({
-                    'error': 'PCN Compliance Required: Patient Full Name and Phone/ID are mandatory when dispensing Prescription-Only or Controlled medications.'
-                }, status=400)
+                return _respond_dispense_action(
+                    request,
+                    {
+                        'success': False,
+                        'error': 'PCN Compliance Required: Patient Full Name and Phone/ID are mandatory when dispensing Prescription-Only or Controlled medications.',
+                    },
+                    status=400,
+                )
             if not prescriber_name or not prescriber_reg_no:
-                return JsonResponse({
-                    'error': 'PCN Compliance Required: Prescriber Full Name and MDCN/PCN Registration Number are mandatory when dispensing Prescription-Only or Controlled medications.'
-                }, status=400)
+                return _respond_dispense_action(
+                    request,
+                    {
+                        'success': False,
+                        'error': 'PCN Compliance Required: Prescriber Full Name and MDCN/PCN Registration Number are mandatory when dispensing Prescription-Only or Controlled medications.',
+                    },
+                    status=400,
+                )
 
+        ledger_entries = []
         with transaction.atomic():
             # Create sales transaction
             sales_tx = SalesTransaction.objects.create(
@@ -2149,7 +2332,7 @@ def checkout_and_dispense(request):
 
                 # Log immutable StockAuditLedger entry
                 batch_str_list = [f"Batch {b['batch_number']} (Exp: {b['expiry_date']}): -{b['deducted_qty']}" for b in batch_details]
-                log_audit_trail(
+                ledger_entry = log_audit_trail(
                     request,
                     'DISPENSE_FEFO',
                     'Medication',
@@ -2168,6 +2351,14 @@ def checkout_and_dispense(request):
                     },
                     f"POS Sale #{sales_tx.transaction_ref}: Dispensed {quantity_to_dispense} {medication.unit} @ ₦{unit_price:,.2f} ({sales_tx.get_payment_method_display()})"
                 )
+                if ledger_entry:
+                    ledger_entries.append({
+                        'transaction_id': ledger_entry.transaction_id,
+                        'action_type': ledger_entry.action_type,
+                        'entity': ledger_entry.affected_entity,
+                        'entity_pk': ledger_entry.entity_pk,
+                        'current_hash': ledger_entry.current_hash,
+                    })
 
                 # Real-time alert notifications for low stock & ROP breach (non-blocking)
                 try:
@@ -2209,7 +2400,7 @@ def checkout_and_dispense(request):
             dispenser_name = (request.user.get_full_name() or '').strip() or request.user.email
             local_created_at = timezone.localtime(sales_tx.created_at)
 
-            return JsonResponse({
+            checkout_payload = {
                 'success': True,
                 'transaction_ref': sales_tx.transaction_ref,
                 'uuid': str(sales_tx.uuid),
@@ -2232,13 +2423,29 @@ def checkout_and_dispense(request):
                 'total_units': sum(s['quantity'] for s in dispensed_summary),
                 'items_count': len(dispensed_summary),
                 'dispensed_items': dispensed_summary,
-                'message': f'Dispense and Sale completed successfully! Ref: {sales_tx.transaction_ref}'
-            })
+                'ledger_entries': ledger_entries,
+                'receipt_url': reverse(
+                    'sales_receipt',
+                    kwargs={'transaction_ref': sales_tx.transaction_ref},
+                ),
+                'message': f'Dispense and Sale completed successfully! Ref: {sales_tx.transaction_ref}',
+            }
+
+        checkout_payload['cart_contents'] = _dispense_cart_payload(request)
+        return _respond_dispense_action(request, checkout_payload)
 
     except ValueError as e:
-        return JsonResponse({'error': str(e)}, status=400)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': str(e)},
+            status=400,
+        )
     except Exception as e:
-        return JsonResponse({'error': f'Checkout error: {str(e)}'}, status=500)
+        return _respond_dispense_action(
+            request,
+            {'success': False, 'error': f'Checkout error: {str(e)}'},
+            status=500,
+        )
 
 
 @login_required

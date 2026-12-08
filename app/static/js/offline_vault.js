@@ -191,14 +191,20 @@
       }
       const tenantId = await this._getValidTenant(pharmacyId);
       if (!tenantId) {
-        return [];
+        throw new Error("Offline pharmacy data is unavailable");
       }
       const value = await this.adapter.getSnapshot(tenantId, name);
-      return Array.isArray(value)
-        ? value.filter(
-            (row) => normalizePharmacyId(row?.pharmacy_id) === tenantId
-          )
-        : [];
+      if (value === null) {
+        throw new Error(
+          `Offline ${name} catalog is unavailable; synchronize this pharmacy before dispensing offline`
+        );
+      }
+      if (!Array.isArray(value)) {
+        throw new Error(`Offline ${name} catalog is invalid`);
+      }
+      return value.filter(
+        (row) => normalizePharmacyId(row?.pharmacy_id) === tenantId
+      );
     }
 
     async getBranchSettings(pharmacyId) {

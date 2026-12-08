@@ -234,6 +234,13 @@
     .pos-med-card.hidden-card {
         display: none !important;
     }
+    .pos-med-add-form {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        flex: 1;
+        gap: 11px;
+    }
     .pos-med-top {
         display: flex;
         align-items: flex-start;
@@ -713,24 +720,30 @@
                         </div>
                     </div>
 
-                    <div>
-                        <label class="pos-tier-label" for="card-tier-{{ med.id }}">Package tier</label>
-                        <select id="card-tier-{{ med.id }}" class="pos-tier-select" onchange="refreshCardPricing('{{ med.id }}')">
-                            <option value="UNIT">Unit (1)</option>
-                            <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet ({{ med.units_per_sachet }})</option>
-                            <option value="CARTON">Carton ({{ med.units_per_carton }})</option>
-                        </select>
-                    </div>
+                    <form class="pos-med-add-form" method="POST" action="{% url 'cart_add_item' %}" onsubmit="submitCartAdd(event)">
+                        {% csrf_token %}
+                        <input type="hidden" name="medication_id" value="{{ med.id }}">
+                        <input type="hidden" name="quantity" value="1">
+                        <input type="hidden" name="request_id" value="">
 
-                    <div class="pos-med-footer">
-                        <span id="card-price-{{ med.id }}" class="pos-med-price">₦{{ med.selling_price_per_unit|floatformat:2 }}</span>
-                        <button type="button"
-                                onclick="quickAddMedication('{{ med.id }}')"
-                                {% if med.non_expired_stock <= 0 %}disabled{% endif %}
-                                class="pos-add-btn">
-                            <span>+ Add to Cart</span>
-                        </button>
-                    </div>
+                        <div>
+                            <label class="pos-tier-label" for="card-tier-{{ med.id }}">Package tier</label>
+                            <select id="card-tier-{{ med.id }}" name="pack_tier" class="pos-tier-select" onchange="refreshCardPricing('{{ med.id }}')">
+                                <option value="UNIT">Unit (1)</option>
+                                <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet ({{ med.units_per_sachet }})</option>
+                                <option value="CARTON">Carton ({{ med.units_per_carton }})</option>
+                            </select>
+                        </div>
+
+                        <div class="pos-med-footer">
+                            <span id="card-price-{{ med.id }}" class="pos-med-price">₦{{ med.selling_price_per_unit|floatformat:2 }}</span>
+                            <button type="submit"
+                                    {% if med.non_expired_stock <= 0 %}disabled{% endif %}
+                                    class="pos-add-btn">
+                                <span>+ Add to Cart</span>
+                            </button>
+                        </div>
+                    </form>
                 </div>
                 {% empty %}
                 <div style="grid-column: 1 / -1; text-align: center; padding: 48px 16px; color: #64748b; font-weight: 700;">
@@ -738,6 +751,7 @@
                 </div>
                 {% endfor %}
             </div>
+            <div id="cartActionError" hidden role="alert" aria-live="assertive" style="margin-bottom:12px;padding:12px 14px;border:1px solid #fecaca;border-left:4px solid #ef4444;border-radius:12px;background:#fef2f2;color:#991b1b;font-size:12px;font-weight:700;"></div>
         </div>
 
         <!-- RIGHT PANE: Dispense Cart & Checkout -->
@@ -745,15 +759,15 @@
             <div class="pos-panel-header">
                 <h2 class="pos-panel-title">Dispense Cart & Checkout</h2>
                 <div class="pos-cart-badges">
-                    <span id="cartItemCountBadge" class="pos-badge-blue">0 Items</span>
-                    <span id="cartUnitsCounter" class="pos-badge-mint">0 Units</span>
+                    <span id="cartItemCountBadge" class="pos-badge-blue">{{ initial_cart_contents.item_count }} Item{% if initial_cart_contents.item_count != 1 %}s{% endif %}</span>
+                    <span id="cartUnitsCounter" class="pos-badge-mint">{{ initial_cart_contents.total_units }} Units</span>
                 </div>
             </div>
 
             <!-- Patient Name & Payment Mode -->
             <div class="pos-form-grid-2">
                 <div>
-                    <label class="pos-field-label" for="patientInfoInput">Patient Name / Prescription Ref <span style="color:#e11d48;">*</span></label>
+                    <label class="pos-field-label" for="patientInfoInput">Patient Name / Prescription Ref (Optional unless prescription-only)</label>
                     <input type="text" id="patientInfoInput" class="pos-input" placeholder="e.g. Adebayo Ibrahim / Rx #4089">
                 </div>
                 <div>
@@ -768,9 +782,9 @@
             </div>
 
             <!-- PCN / NAFDAC Compliance Drawer (Auto-shows for Rx / Controlled drugs) -->
-            <div id="pcnComplianceBox" class="pos-pcn-box" style="display:none;">
+            <div id="pcnComplianceBox" class="pos-pcn-box" style="display:{% if initial_cart_contents.has_restricted %}block{% else %}none{% endif %};">
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-                    <span id="pcnComplianceBadge" style="background:#be123c; color:#fff; font-size:10px; font-weight:800; padding:2px 8px; border-radius:9999px; text-transform:uppercase;">PCN Rx / Controlled Audit</span>
+                    <span id="pcnComplianceBadge" style="background:#be123c; color:#fff; font-size:10px; font-weight:800; padding:2px 8px; border-radius:9999px; text-transform:uppercase;">{% if initial_cart_contents.has_controlled %}PCN Controlled Drug Register{% else %}PCN Prescription Verification{% endif %}</span>
                     <span style="font-size:10px; font-weight:700; color:#9f1239;">Mandatory Verification</span>
                 </div>
                 <div class="pos-form-grid-2" style="margin-bottom:0; gap:8px;">
@@ -783,22 +797,42 @@
 
             <!-- Itemized Cart List -->
             <div id="cartItemsContainer" class="pos-cart-list">
+                {% for item in initial_cart_contents.items %}
+                <div class="pos-cart-row" data-cart-key="{{ item.cart_key }}">
+                    <div style="min-width:0; flex:1;">
+                        <div class="pos-cart-item-title">{{ item.name }} x {{ item.pack_quantity }}</div>
+                        <div class="pos-cart-item-sub">{{ item.tier_label|default:item.unit }} ({{ item.base_units|default:item.quantity }} {{ item.unit }})</div>
+                    </div>
+                    <div class="pos-stepper">
+                        <button type="button" class="pos-step-btn" onclick="updateCartItemQty('{{ item.cart_key|escapejs }}', {{ item.pack_quantity|add:'-1' }})">-</button>
+                        <span class="pos-step-qty">{{ item.pack_quantity }}</span>
+                        <button type="button" class="pos-step-btn" onclick="updateCartItemQty('{{ item.cart_key|escapejs }}', {{ item.pack_quantity|add:'1' }})">+</button>
+                    </div>
+                    <div class="pos-cart-row-right">
+                        <span class="pos-cart-row-price">₦{{ item.subtotal }}</span>
+                        <button type="button" class="pos-remove-btn" onclick="removeCartItem('{{ item.cart_key|escapejs }}')" title="Remove item">
+                            <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                        </button>
+                    </div>
+                </div>
+                {% empty %}
                 <div class="pos-cart-empty">
                     <strong>Your dispense cart is empty</strong><br>
                     Click <strong>+ Add to Cart</strong> on any medication card on the left.
                 </div>
+                {% endfor %}
             </div>
 
             <!-- Wholesale Savings Bar -->
             <div class="pos-savings-bar">
-                <span>✓ Wholesale Discount Saved (₦): <strong id="summaryDiscountSaved">₦0.00</strong></span>
-                <span>Retail: <strong id="summaryRetailTotal">₦0.00</strong></span>
+                <span>✓ Wholesale Discount Saved (₦): <strong id="summaryDiscountSaved">₦{{ initial_cart_contents.discount_saved_naira|default:"0.00" }}</strong></span>
+                <span>Retail: <strong id="summaryRetailTotal">₦{{ initial_cart_contents.retail_total_naira|default:"0.00" }}</strong></span>
             </div>
 
             <!-- Dark Navy Total Banner -->
             <div class="pos-total-banner">
                 <span class="pos-total-label">Total Amount Due</span>
-                <span id="summaryGrandTotal" class="pos-total-amount">₦0.00</span>
+                <span id="summaryGrandTotal" class="pos-total-amount">₦{{ initial_cart_contents.total_naira|default:"0.00" }}</span>
             </div>
 
             <!-- Cash Tendered, Change Due & Counseling Note -->
@@ -830,7 +864,7 @@
             </div>
 
             <!-- Primary Emerald Checkout Button -->
-            <button type="button" id="btnCheckout" onclick="processCheckout()" disabled class="pos-checkout-btn">
+            <button type="button" id="btnCheckout" onclick="processCheckout()" {% if not initial_cart_contents.items %}disabled{% endif %} class="pos-checkout-btn">
                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                 <span>Dispense & Print Receipt</span>
             </button>
@@ -919,9 +953,12 @@
     </div>
 </div>
 
+{{ initial_cart_contents|json_script:"initial-dispense-cart" }}
 <script>
     const CATALOG = {{ catalog_json|safe }};
+    const INITIAL_CART = JSON.parse(document.getElementById('initial-dispense-cart').textContent);
     const OFFLINE_PHARMACY_ID = document.getElementById('syncPill')?.dataset.pharmacyId || '';
+    const TEMPLATE_CSRF_TOKEN = '{{ csrf_token }}';
     let currentGrandTotal = 0;
     let currentBuyerType = '{{ buyer_type|default:"RETAIL" }}';
     let activeReceiptData = null;
@@ -946,7 +983,11 @@
         }
         syncModeButtons(currentBuyerType);
         hydrateCatalogCards();
-        fetchCartContents();
+        if (offlineModeActive()) {
+            fetchCartContents();
+        } else {
+            renderCart(INITIAL_CART);
+        }
     });
 
     function formatNaira(amount) {
@@ -956,7 +997,17 @@
         });
     }
 
+    function getCsrfToken() {
+        const templateToken = TEMPLATE_CSRF_TOKEN.trim();
+        if (templateToken && templateToken !== 'NOTPROVIDED') return templateToken;
+        return document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
+    }
+
     function offlineModeActive() {
+        if (
+            window.PharmaAuditStorage?.isLocalDjangoHost() ||
+            ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname.toLowerCase())
+        ) return false;
         const syncStatus = window.PharmaAuditSyncStatus;
         return !navigator.onLine || Boolean(
             syncStatus?.isReady() && !syncStatus.isCloudAvailable()
@@ -1267,7 +1318,7 @@
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
+                    'X-CSRFToken': getCsrfToken(),
                     'X-Requested-With': 'XMLHttpRequest'
                 },
                 body: JSON.stringify({ buyer_type: buyerType })
@@ -1307,65 +1358,86 @@
         }
     }
 
-    async function quickAddMedication(medId) {
-        const medicationId = String(medId ?? '').trim();
-        if (!medicationId) return;
-        const packTier = document.getElementById(`card-tier-${medId}`)?.value || '';
+    function createCartRequestId() {
+        if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+        return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
 
-        if (offlineModeActive()) {
-            try {
-                await addOfflineCartItem(medicationId, packTier);
-            } catch (error) {
-                alert(error.message || 'Unable to add this medication offline.');
-            }
+    function quickAddMedication(medId) {
+        const form = document.getElementById(`card-tier-${medId}`)?.closest('form');
+        if (!form) {
+            alert('Cart Error: The medication add form is unavailable.');
             return;
         }
-
         try {
-            const res = await fetch("{% url 'cart_add_item' %}", {
+            form.requestSubmit();
+        } catch (error) {
+            form.submit();
+        }
+    }
+
+    async function submitCartAdd(event) {
+        const form = event?.currentTarget;
+        try {
+            if (!form) throw new Error('The medication add form is unavailable.');
+            event.preventDefault();
+            const formValues = new FormData(form);
+            const medicationId = formValues.get('medication_id');
+            const packTier = formValues.get('pack_tier');
+            const isLocalDjangoHost = window.PharmaAuditStorage?.isLocalDjangoHost();
+
+            if (!isLocalDjangoHost && offlineModeActive()) {
+                await addOfflineCartItem(medicationId, packTier);
+                return false;
+            }
+
+            const requestIdInput = form.querySelector('[name="request_id"]');
+            if (requestIdInput && !requestIdInput.value) {
+                requestIdInput.value = createCartRequestId();
+            }
+            const requestData = {};
+            new FormData(form).forEach((value, key) => {
+                requestData[key] = value;
+            });
+            requestData.buyer_type = currentBuyerType === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+
+            const response = await fetch(form.action, {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
+                    'Accept': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
                     'X-Requested-With': 'XMLHttpRequest'
                 },
-                body: JSON.stringify({
-                    medication_id: medicationId,
-                    quantity: 1,
-                    pack_tier: packTier,
-                    buyer_type: currentBuyerType === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL'
-                })
+                body: JSON.stringify(requestData)
             });
-            const responseText = await res.text();
-            let data = null;
+            let data;
             try {
-                data = responseText ? JSON.parse(responseText) : null;
-            } catch (parseError) {
-                console.warn('Cart add returned a non-JSON response:', parseError);
+                data = await response.json();
+            } catch (error) {
+                throw new Error('The server returned an invalid cart response.');
             }
-            if (!res.ok) {
-                alert(data?.error || responseText.trim() || `Failed to add medication to cart (HTTP ${res.status}).`);
-                return;
+            if (!response.ok || data.success === false) {
+                throw new Error(data.error || `Unable to add medication (HTTP ${response.status}).`);
             }
-            if (data?.success === false) {
-                alert(data.error || 'Failed to add medication to cart.');
-                return;
-            }
-            await fetchCartContents();
-        } catch (e) {
-            console.error('Error adding to cart:', e);
-            alert('A network error occurred while adding to cart.');
+            renderCart(data);
+            if (requestIdInput) requestIdInput.value = createCartRequestId();
+        } catch (error) {
+            console.error('Enhanced cart submission failed; falling back to the HTML form.', error);
+            form.submit();
         }
+        return false;
     }
 
-    async function fetchCartContents() {
+    async function fetchCartContents(throwOnError = false) {
         if (offlineModeActive()) {
             try {
                 renderCart(await getOfflineCartContents());
             } catch (error) {
                 console.error('Could not load offline POS cart:', error);
-                renderCart({ items: [], total_units: 0, total_naira: '0.00', retail_total_naira: '0.00', discount_saved_naira: '0.00', item_count: 0 });
+                if (throwOnError) throw error;
+                alert('Cart Error: ' + error.message);
             }
             return;
         }
@@ -1374,9 +1446,13 @@
                 headers: { 'X-Requested-With': 'XMLHttpRequest' }
             });
             const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || `Unable to load cart (HTTP ${res.status}).`);
+            }
             renderCart(data);
         } catch (e) {
             console.error('Error fetching cart:', e);
+            if (throwOnError) throw e;
         }
     }
 
@@ -1414,7 +1490,7 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-CSRFToken': '{{ csrf_token }}',
+                'X-CSRFToken': getCsrfToken(),
                 'X-Requested-With': 'XMLHttpRequest'
             },
             body: JSON.stringify({ medication_names: names })
@@ -1523,34 +1599,68 @@
         calculateChange();
     }
 
+    function showCartActionError(error) {
+        const errorBox = document.getElementById('cartActionError');
+        if (!errorBox) return;
+        errorBox.textContent = error?.message || String(error) || 'The cart action failed.';
+        errorBox.hidden = false;
+        errorBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    function clearCartActionError() {
+        const errorBox = document.getElementById('cartActionError');
+        if (!errorBox) return;
+        errorBox.textContent = '';
+        errorBox.hidden = true;
+    }
+
+    async function postCartAction(url, requestData) {
+        const response = await fetch(url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRFToken': getCsrfToken(),
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify(requestData)
+        });
+        let data;
+        try {
+            data = await response.json();
+        } catch (error) {
+            throw new Error('The server returned an invalid cart response.');
+        }
+        if (!response.ok || data.success === false) {
+            throw new Error(data.error || `Cart request failed (HTTP ${response.status}).`);
+        }
+        renderCart(data);
+        return data;
+    }
+
     async function updateCartItemQty(cartKey, newQty) {
+        clearCartActionError();
         if (offlineModeActive()) {
             try {
                 await updateOfflineCartItem(cartKey, Number(newQty));
             } catch (error) {
-                alert(error.message || 'Unable to update offline cart item.');
+                showCartActionError(error);
             }
             return;
         }
         try {
-            const res = await fetch("{% url 'cart_update_item' %}", {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
-                    'X-Requested-With': 'XMLHttpRequest'
-                },
-                body: JSON.stringify({ medication_id: cartKey, quantity: newQty })
+            await postCartAction("{% url 'cart_update_item' %}", {
+                cart_key: cartKey,
+                quantity: newQty
             });
-            const data = await res.json();
-            if (!res.ok) alert(data.error || 'Unable to update item quantity.');
-            await fetchCartContents();
-        } catch (e) {
-            console.error('Error updating cart:', e);
+        } catch (error) {
+            showCartActionError(error);
         }
     }
 
     async function removeCartItem(cartKey) {
+        clearCartActionError();
         if (offlineModeActive()) {
             try {
                 await requireOfflineDispensePermission();
@@ -1560,23 +1670,16 @@
                 await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, cart);
                 renderCart(await getOfflineCartContents());
             } catch (error) {
-                alert(error.message || 'Unable to remove offline cart item.');
+                showCartActionError(error);
             }
             return;
         }
         try {
-            const res = await fetch("{% url 'cart_remove_item' %}", {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
-                    'X-Requested-With': 'XMLHttpRequest'
-                },
-                body: JSON.stringify({ medication_id: cartKey })
+            await postCartAction("{% url 'cart_remove_item' %}", {
+                cart_key: cartKey
             });
-            if (res.ok) await fetchCartContents();
-        } catch (e) {
-            console.error('Error removing item:', e);
+        } catch (error) {
+            showCartActionError(error);
         }
     }
 
@@ -1596,7 +1699,7 @@
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
+                    'X-CSRFToken': getCsrfToken(),
                     'X-Requested-With': 'XMLHttpRequest'
                 }
             });
@@ -1631,33 +1734,24 @@
     }
 
     async function processCheckout() {
-        const patientInfo = document.getElementById('patientInfoInput').value.trim();
-        const paymentMethod = document.getElementById('paymentMethodSelect').value;
-        const notes = document.getElementById('transactionNotesInput').value.trim();
-
-        if (!patientInfo) {
-            alert('Please enter the Patient Name or Prescription Reference before completing checkout.');
-            document.getElementById('patientInfoInput').focus();
-            return;
-        }
-
-        const requestData = {
-            patient_info: patientInfo,
-            patient_id_or_phone: (document.getElementById('patientIdOrPhone')?.value || '').trim(),
-            prescriber_name: (document.getElementById('prescriberName')?.value || '').trim(),
-            prescriber_reg_no: (document.getElementById('prescriberRegNo')?.value || '').trim(),
-            health_facility: (document.getElementById('healthFacility')?.value || '').trim(),
-            payment_method: paymentMethod,
-            buyer_type: currentBuyerType,
-            notes: notes
-        };
         const loadingOverlay = document.getElementById('loadingOverlay');
-        loadingOverlay.classList.remove('hidden');
+        clearCartActionError();
+        try {
+            const requestData = {
+                patient_info: (document.getElementById('patientInfoInput')?.value || '').trim(),
+                patient_id_or_phone: (document.getElementById('patientIdOrPhone')?.value || '').trim(),
+                prescriber_name: (document.getElementById('prescriberName')?.value || '').trim(),
+                prescriber_reg_no: (document.getElementById('prescriberRegNo')?.value || '').trim(),
+                health_facility: (document.getElementById('healthFacility')?.value || '').trim(),
+                payment_method: document.getElementById('paymentMethodSelect')?.value || 'CASH',
+                buyer_type: currentBuyerType,
+                notes: (document.getElementById('transactionNotesInput')?.value || '').trim()
+            };
+            loadingOverlay?.classList.remove('hidden');
 
-        if (offlineModeActive()) {
-            try {
+            if (offlineModeActive()) {
                 const sale = await processOfflineCheckout(requestData);
-                loadingOverlay.classList.add('hidden');
+                renderCart(await getOfflineCartContents());
                 ['patientInfoInput', 'transactionNotesInput', 'cashTenderInput'].forEach(id => {
                     const el = document.getElementById(id);
                     if (el) el.value = '';
@@ -1665,56 +1759,47 @@
                 showReceiptModal(sale);
                 setTimeout(printReceiptArea, 250);
                 return;
-            } catch (error) {
-                loadingOverlay.classList.add('hidden');
-                alert(error.message || 'Offline checkout could not be completed.');
-                return;
             }
-        }
 
-        try {
-            const res = await fetch("{% url 'checkout_and_dispense' %}", {
+            const response = await fetch("{% url 'checkout_and_dispense' %}", {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRFToken': '{{ csrf_token }}',
+                    'Accept': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
                     'X-Requested-With': 'XMLHttpRequest'
                 },
                 body: JSON.stringify(requestData)
             });
-
-            const data = await res.json();
-            loadingOverlay.classList.add('hidden');
-
-            if (res.ok && data.success) {
-                ['patientInfoInput', 'transactionNotesInput', 'cashTenderInput'].forEach(id => {
-                    const el = document.getElementById(id);
-                    if (el) el.value = '';
-                });
-                try {
-                    showReceiptModal(data);
-                } catch (uiErr) {
-                    console.error('Receipt modal render error:', uiErr);
-                    alert(data.message || `Sale completed! Ref: ${data.transaction_ref}`);
-                }
-                fetchCartContents();
-            } else {
-                alert(data.error || 'Failed to complete checkout transaction.');
+            let data;
+            try {
+                data = await response.json();
+            } catch (error) {
+                throw new Error('The server returned an invalid checkout response.');
             }
-        } catch (e) {
-            loadingOverlay.classList.add('hidden');
-            console.error('Checkout error:', e);
-            if (offlineModeActive()) {
-                try {
-                    const sale = await processOfflineCheckout(requestData);
-                    showReceiptModal(sale);
-                    setTimeout(printReceiptArea, 250);
-                } catch (offlineError) {
-                    alert(offlineError.message || 'Offline checkout could not be completed.');
-                }
-            } else {
-                alert('An unexpected network error occurred during checkout.');
+            if (!response.ok || data.success !== true) {
+                throw new Error(data.error || `Checkout failed (HTTP ${response.status}).`);
             }
+
+            renderCart(data.cart_contents);
+            ['patientInfoInput', 'transactionNotesInput', 'cashTenderInput'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
+            try {
+                showReceiptModal(data);
+            } catch (receiptError) {
+                console.error('Receipt modal render error:', receiptError);
+                showCartActionError(new Error(
+                    `${data.message || 'Dispense completed.'} Receipt display failed: ${receiptError.message}`
+                ));
+            }
+        } catch (error) {
+            console.error('Checkout failed:', error);
+            showCartActionError(error);
+        } finally {
+            loadingOverlay?.classList.add('hidden');
         }
     }
 

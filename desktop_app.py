@@ -44,7 +44,7 @@ DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 os.environ["PHARMAAUDIT_STANDALONE"] = "1"
 os.environ["PHARMAAUDIT_DATA_DIR"] = str(DATA_DIR)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{DATA_DIR / 'db.sqlite3'}")
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "src.settings.dev")
+os.environ["DJANGO_SETTINGS_MODULE"] = "src.settings.dev"
 
 import django
 django.setup()
@@ -667,9 +667,9 @@ if __name__ == "__main__":
         api._window = win
         win.events.loaded += lambda: schedule_on_loaded(win)
         if sys.platform.startswith("linux"):
-            webview.start(gui="qt", storage_path=str(DATA_DIR / "webview2"))
+            webview.start(gui="qt", storage_path=str(DATA_DIR / "webview2"), debug=False)
         else:
-            webview.start(storage_path=str(DATA_DIR / "webview2"))
+            webview.start(storage_path=str(DATA_DIR / "webview2"), debug=False)
     except Exception:
         _DESKTOP_LOGGER.exception("Desktop WebView failed to start; opening the local app in a browser")
         webbrowser.open(LOCAL_URL)
