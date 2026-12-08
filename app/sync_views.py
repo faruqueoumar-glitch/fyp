@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from django.core.exceptions import PermissionDenied
 from django.core import signing
+from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.db import transaction as db_transaction
 from django.http import JsonResponse
@@ -844,14 +845,7 @@ class SyncStatusView(View):
             "pharmacy_id": pharmacy_id,
         })
 
-import json
-from django.contrib.auth import authenticate, get_user_model
-from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_exempt
-
-
 @method_decorator(csrf_exempt, name="dispatch")
-@method_decorator(csrf_exempt, name='dispatch')
 class OfflineLoginSyncView(View):
     """POST /api/auth/offline-login-sync/
     Authenticates a cloud account online and returns user profile + password hash
@@ -906,7 +900,6 @@ class OfflineLoginSyncView(View):
 
 
 @method_decorator(csrf_exempt, name="dispatch")
-@method_decorator(csrf_exempt, name='dispatch')
 class LinkOfflineAccountView(View):
     """POST /api/auth/link-offline-account/
     Links/creates an offline-created account on the cloud over HTTPS (using Django password_hash,

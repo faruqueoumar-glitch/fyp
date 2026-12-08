@@ -1,6 +1,7 @@
 from .base import *
 
 import os
+from django.core.exceptions import ImproperlyConfigured
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False
@@ -10,12 +11,18 @@ SECRET_KEY = os.environ.get('SECRET_KEY')
 if not SECRET_KEY:
     raise ImproperlyConfigured('SECRET_KEY environment variable must be set in production')
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '').split(',')
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get('ALLOWED_HOSTS', '').split(',')
+    if host.strip()
+]
 # Ensure .onrender.com is allowed
-if not any('onrender.com' in h for h in ALLOWED_HOSTS):
+if not any('onrender.com' in host for host in ALLOWED_HOSTS):
     ALLOWED_HOSTS.append('.onrender.com')
-if not any('pythonanywhere.com' in h for h in ALLOWED_HOSTS):
-    ALLOWED_HOSTS.extend(['.pythonanywhere.com', 'pharmaauditos.pythonanywhere.com'])
+if '.pythonanywhere.com' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('.pythonanywhere.com')
+if 'pharmaauditos.pythonanywhere.com' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('pharmaauditos.pythonanywhere.com')
 
 # Database
 # https://docs.djangoproject.com/en/3.2/ref/settings/#databases
