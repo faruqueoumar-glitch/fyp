@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 from pathlib import Path
 import os
+import sys
 
 from dotenv import load_dotenv
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -20,6 +21,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # The .env file lives at the project root, which is one level above BASE_DIR (src/)
 PROJECT_ROOT = BASE_DIR.parent
 load_dotenv(PROJECT_ROOT / '.env')
+_frozen_root = getattr(sys, '_MEIPASS', None)
+if _frozen_root:
+    load_dotenv(Path(_frozen_root) / '.env')
 
     
 # Quick-start development settings - unsuitable for production

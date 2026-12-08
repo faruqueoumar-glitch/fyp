@@ -24,6 +24,7 @@ from .forms import (
     TenantAwarePasswordResetForm,
     FEFODispenseForm, StockAdjustmentForm, PurchaseOrderForm, SupplierForm, PharmacySectionForm
 )
+from .ai_assistant import check_cart_interactions, parse_supplier_invoice
 from .models import (
     PharmacySection, Medication, MedicationBatch, StockAuditLedger,
     Supplier, PurchaseOrder, PurchaseOrderItem, SalesTransaction, SalesTransactionItem
@@ -1674,7 +1675,15 @@ def cart_add_item(request):
         data = json.loads(request.body)
         medication_id = data.get('medication_id')
         pack_quantity = int(data.get('quantity', 1))
-        pack_tier = (data.get('pack_tier') or 'UNIT').upper()
+        raw_pack_tier = next(
+            (
+                data.get(key)
+                for key in ('pack_tier', 'package_tier', 'tier')
+                if data.get(key)
+            ),
+            '',
+        )
+        pack_tier = str(raw_pack_tier).strip().upper()
         buyer_type = _normalize_buyer_type(
             data.get('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
         )
@@ -1684,7 +1693,13 @@ def cart_add_item(request):
         if pack_quantity <= 0:
             return JsonResponse({'error': 'Quantity must be greater than zero'}, status=400)
 
-        medication = get_object_or_404(Medication, id=medication_id)
+        if str(medication_id).isdecimal():
+            medication = get_object_or_404(Medication, id=int(medication_id))
+        else:
+            medication = get_object_or_404(Medication, uuid=medication_id)
+        if pack_tier not in ('UNIT', 'SACHET', 'CARTON'):
+            default_sachet_units = int(getattr(medication, 'units_per_sachet', 1) or 1)
+            pack_tier = 'SACHET' if default_sachet_units > 1 else 'UNIT'
         tier, tier_label, multiplier, _, _ = _resolve_tier_pricing(
             medication, pack_tier, buyer_type
         )
@@ -1704,7 +1719,7 @@ def cart_add_item(request):
         existing_base_units_for_med = sum(
             int(v.get('base_units', v.get('quantity', 0)))
             for v in cart.values()
-            if int(v.get('medication_id', 0)) == medication.id
+            if str(v.get('medication_id')) == str(medication.id)
         )
         if existing_base_units_for_med + base_units_to_add > available_stock:
             return JsonResponse({
@@ -1714,7 +1729,6 @@ def cart_add_item(request):
 
         if cart_key in cart:
             cart[cart_key]['pack_quantity'] = int(cart[cart_key].get('pack_quantity', 1)) + pack_quantity
-            _reprice_cart_item(medication, cart[cart_key], buyer_type)
         else:
             cart[cart_key] = {
                 'cart_key': cart_key,
@@ -1722,11 +1736,13 @@ def cart_add_item(request):
                 'name': medication.name,
                 'sku': medication.sku,
                 'unit': medication.unit,
+                'pack_tier': tier,
                 'pack_quantity': pack_quantity,
                 'base_units': base_units_to_add,
                 'quantity': base_units_to_add,
             }
-            _reprice_cart_item(medication, cart[cart_key], buyer_type)
+        cart[cart_key]['pack_tier'] = tier
+        _reprice_cart_item(medication, cart[cart_key], buyer_type)
 
         request.session['buyer_type'] = buyer_type
         request.session['cart'] = cart
@@ -1735,6 +1751,7 @@ def cart_add_item(request):
         return JsonResponse({
             'success': True,
             'message': f'Added {pack_quantity} {tier.title()}(s) of {medication.name} to cart',
+            'pack_tier': cart[cart_key]['pack_tier'],
             'cart_count': sum(int(item.get('base_units', item.get('quantity', 0))) for item in cart.values()),
             'unique_items': len(cart)
         })
@@ -2557,6 +2574,46 @@ def healthz_view(request):
     Used by uptime pingers and client wake-up scripts.
     """
     return JsonResponse({"status": "ok"})
+
+
+@login_required
+@require_POST
+@require_permission('dispense_stock')
+def ai_cart_check_view(request):
+    try:
+        payload = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'Request body must be valid JSON.'}, status=400)
+    medication_names = payload.get('medication_names') if isinstance(payload, dict) else None
+    if not isinstance(medication_names, list) or any(
+        not isinstance(name, str) for name in medication_names
+    ):
+        return JsonResponse(
+            {'error': 'medication_names must be a list of strings.'},
+            status=400,
+        )
+    if len(medication_names) > 20:
+        return JsonResponse(
+            {'error': 'At most 20 medications can be checked at once.'},
+            status=400,
+        )
+    return JsonResponse(check_cart_interactions(medication_names))
+
+
+@login_required
+@require_POST
+def ai_scan_invoice_view(request):
+    image = request.FILES.get('image')
+    if image is None:
+        return JsonResponse({'error': 'Upload an invoice image using the image field.'}, status=400)
+    if image.size > 2 * 1024 * 1024:
+        return JsonResponse({'error': 'Invoice images must be 2 MB or smaller.'}, status=400)
+    mime_type = image.content_type or ''
+    if not mime_type.startswith('image/'):
+        return JsonResponse({'error': 'The uploaded invoice must be an image.'}, status=400)
+    return JsonResponse({
+        'items': parse_supplier_invoice(image.read(), mime_type),
+    })
 
 
 def help_view(request):

@@ -11,13 +11,21 @@ import os
 # }
 
 db_url = os.environ.get("DATABASE_URL")
-DATABASES = {
-    "default": dj_database_url.config(
-        default=db_url,
-        conn_max_age=0,
-        # ssl_require=True
-    )
-}
+if db_url:
+    DATABASES = {
+        "default": dj_database_url.config(
+            default=db_url,
+            conn_max_age=0,
+            # ssl_require=True
+        )
+    }
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": PROJECT_ROOT / "db.sqlite3",
+        }
+    }
 
 LOGGING = {
     'version': 1,

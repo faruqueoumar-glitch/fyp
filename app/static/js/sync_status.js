@@ -7,6 +7,7 @@
   }
 
   const statusText = document.getElementById("syncPillText");
+  const statusDot = document.getElementById("syncPillDot");
   const syncButton = document.getElementById("manual-sync-btn");
   const pharmacyId = global.PharmaAuditStorage.normalizePharmacyId(
     pill.dataset.pharmacyId
@@ -20,58 +21,60 @@
 
   function displayStatus(label, colors) {
     statusText.textContent = label;
-    pill.style.backgroundColor = colors.background;
     pill.style.color = colors.foreground;
     pill.style.borderColor = colors.border;
+    if (statusDot) {
+      statusDot.style.backgroundColor = colors.dot;
+    }
   }
 
   const statuses = {
     online: {
       label: "ONLINE • CLOUD SYNCED",
       colors: {
-        background: "#d1fae5",
-        foreground: "#065f46",
+        foreground: "#86efac",
         border: "#10b981",
+        dot: "#4ade80",
       },
     },
     offline: {
       label: "OFFLINE MODE • SAVING LOCALLY",
       colors: {
-        background: "#fef3c7",
-        foreground: "#92400e",
+        foreground: "#fcd34d",
         border: "#f59e0b",
+        dot: "#fbbf24",
       },
     },
     syncing: (count) => ({
       label: `SYNCING ${count} PENDING SALES...`,
       colors: {
-        background: "#e0f2fe",
-        foreground: "#075985",
+        foreground: "#7dd3fc",
         border: "#38bdf8",
+        dot: "#38bdf8",
       },
     }),
     unavailable: {
       label: "SYNC STATUS UNAVAILABLE",
       colors: {
-        background: "#ffe4e6",
-        foreground: "#9f1239",
+        foreground: "#fda4af",
         border: "#f43f5e",
+        dot: "#fb7185",
       },
     },
     quarantine: {
       label: "QUARANTINED • ADMIN REVIEW REQUIRED",
       colors: {
-        background: "#fee2e2",
-        foreground: "#991b1b",
+        foreground: "#fca5a5",
         border: "#ef4444",
+        dot: "#f87171",
       },
     },
     variance: {
       label: "SYNCED • STOCK VARIANCE ALERTED",
       colors: {
-        background: "#ffedd5",
-        foreground: "#9a3412",
+        foreground: "#fdba74",
         border: "#fb923c",
+        dot: "#fb923c",
       },
     },
   };

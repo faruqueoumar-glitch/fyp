@@ -42,6 +42,8 @@ urlpatterns = [
     path('api/sync/status/', SyncStatusView.as_view(), name='sync_status'),
     path('api/auth/offline-login-sync/', OfflineLoginSyncView.as_view(), name='offline_login_sync'),
     path('api/auth/link-offline-account/', LinkOfflineAccountView.as_view(), name='link_offline_account'),
+    path('api/ai/cart-check/', views.ai_cart_check_view, name='ai_cart_check'),
+    path('api/ai/scan-invoice/', views.ai_scan_invoice_view, name='ai_scan_invoice'),
 
     # Master Data & User Management (Sections, Suppliers, Users)
     path('sections/', views.sections_list_view, name='sections_list'),

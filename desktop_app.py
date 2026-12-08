@@ -465,7 +465,7 @@ class DesktopAPI:
         return True
 
     def __init__(self):
-        self.window = None
+        self._window = None
         self._auto_sync_stop = None
         self._auto_sync_thread = None
         self.native_vault = DesktopNativeVault(DATA_DIR)
@@ -576,7 +576,6 @@ class DesktopAPI:
         self._auto_sync_thread.start()
 
     def sync_now(self, cloud_base_url: str, device_id: str, pharmacy_id: int, last_sync_timestamp: str = "") -> dict:
-        from urllib.error import HTTPError
         from django.contrib.auth import get_user_model
         from app.models import SalesTransaction
         from app.sync_client import sync_transactions_with_cloud
@@ -600,8 +599,8 @@ class DesktopAPI:
                 pharmacy_id=pid,
                 last_sync_timestamp=last_sync_timestamp,
             )
-        except HTTPError as exc:
-            return {"status": "error", "error": f"Cloud sync server returned HTTP {exc.code} ({exc.reason})."}
+        except Exception as exc:
+            return {"status": "error", "error": str(exc)}
 
 def start_server():
     try:
@@ -665,7 +664,7 @@ if __name__ == "__main__":
             min_size=(360, 640),
             js_api=api,
         )
-        api.window = win
+        api._window = win
         win.events.loaded += lambda: schedule_on_loaded(win)
         if sys.platform.startswith("linux"):
             webview.start(gui="qt", storage_path=str(DATA_DIR / "webview2"))

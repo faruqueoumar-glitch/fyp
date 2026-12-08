@@ -3,12 +3,14 @@ certifi==2026.10.23
 charset-normalizer==3.5.2
 dj-database-url==3.1.2
 Django>=5.1,<7.0
+google-genai>=3.8.0,<4.0.0
 gunicorn==26.2.0
 idna==3.20
 zeroconf==0.35.0
 psycopg==3.3.8
 psycopg-binary==3.3.8
 python-dotenv==1.2.4
+pydantic>=2.14,<3.0
 requests==2.34.2
 sqlparse==0.6.1
 urllib3==2.8.0

@@ -1,6 +1,6 @@
 import json
 from decimal import Decimal
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -19,6 +19,33 @@ CLOUD_REQUEST_TIMEOUT_SECONDS = 5
 MED_SKIP = {"id", "uuid", "pharmacy", "section", "supplier"}
 BATCH_SKIP = {"id", "uuid", "pharmacy", "medication", "supplier"}
 TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
+
+
+def _decode_json_response(response) -> dict:
+    body = response.read().decode("utf-8", errors="replace")
+    status = getattr(response, "status", None) or getattr(response, "code", "unknown")
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        preview = body[:200] or "<empty body>"
+        raise RuntimeError(
+            f"Cloud sync returned invalid JSON (HTTP {status}): {preview}"
+        ) from exc
+    if not isinstance(payload, dict):
+        preview = body[:200] or "<empty body>"
+        raise RuntimeError(
+            f"Cloud sync returned invalid JSON (HTTP {status}): {preview}"
+        )
+    return payload
+
+
+def _request_json(url_or_request, timeout: float) -> dict:
+    try:
+        with urlopen(url_or_request, timeout=timeout) as response:
+            return _decode_json_response(response)
+    except HTTPError as exc:
+        _decode_json_response(exc)
+        raise
 
 
 def _serialize_val(val):
@@ -42,8 +69,7 @@ def _post_json(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return _request_json(req, timeout)
 
 
 def save_cloud_login_bundle(bundle: dict) -> User:
@@ -171,11 +197,10 @@ def sync_transactions_with_cloud(
         params = {"pharmacy_id": pharmacy_id}
         if last_sync_timestamp:
             params["last_sync_timestamp"] = last_sync_timestamp
-        with urlopen(
+        pull_resp = _request_json(
             f"{base}/api/sync/pull/?{urlencode(params)}",
-            timeout=CLOUD_REQUEST_TIMEOUT_SECONDS,
-        ) as resp:
-            pull_resp = json.loads(resp.read().decode("utf-8"))
+            CLOUD_REQUEST_TIMEOUT_SECONDS,
+        )
 
         records = pull_resp.get("records", {})
         pulled_meds = records.get("medication", [])

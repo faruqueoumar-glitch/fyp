@@ -7,7 +7,9 @@ requires-python = ">=3.12"
 dependencies = [
     "dj-database-url>=3.1.2",
     "django>=6.0.7",
+    "google-genai>=3.8.0,<4.0.0",
     "gunicorn>=26.0.0",
+    "pydantic>=2.14,<3.0",
     "psycopg[binary]>=3.3.4",
     "python-dotenv>=1.2.2",
     "requests>=2.34.2",

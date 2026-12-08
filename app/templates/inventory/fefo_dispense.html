@@ -819,6 +819,16 @@
                 </div>
             </div>
 
+            <div id="cartInteractionAlert" hidden role="alert" aria-live="polite" style="margin-bottom:12px;padding:12px 14px;border:1px solid #f59e0b;border-left:4px solid #f59e0b;border-radius:12px;background:#fffbeb;color:#78350f;">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+                    <div>
+                        <strong id="cartInteractionSeverity" style="display:block;margin-bottom:3px;">Clinical interaction alert</strong>
+                        <span id="cartInteractionSummary"></span>
+                    </div>
+                    <button type="button" onclick="dismissCartInteractionAlert()" aria-label="Dismiss interaction alert" style="border:0;background:transparent;color:inherit;font-size:18px;line-height:1;cursor:pointer;">&times;</button>
+                </div>
+            </div>
+
             <!-- Primary Emerald Checkout Button -->
             <button type="button" id="btnCheckout" onclick="processCheckout()" disabled class="pos-checkout-btn">
                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
@@ -915,6 +925,10 @@
     let currentGrandTotal = 0;
     let currentBuyerType = '{{ buyer_type|default:"RETAIL" }}';
     let activeReceiptData = null;
+    let currentInteractionCartKey = '';
+    let lastInteractionRequestKey = '';
+    let dismissedInteractionCartKey = '';
+    let interactionCheckSequence = 0;
 
     document.addEventListener('DOMContentLoaded', async () => {
         if (offlineModeActive() && OFFLINE_PHARMACY_ID) {
@@ -1108,7 +1122,10 @@
 
     async function addOfflineCartItem(medicationId, packTier) {
         await requireOfflineDispensePermission();
-        const medication = CATALOG[String(medicationId)];
+        const medicationKey = String(medicationId);
+        const medication = CATALOG[medicationKey] || Object.values(CATALOG).find(
+            item => String(item.uuid).toLowerCase() === medicationKey.toLowerCase()
+        );
         if (!medication) {
             throw new Error('This medication is not available in the offline catalog.');
         }
@@ -1291,13 +1308,13 @@
     }
 
     async function quickAddMedication(medId) {
-        const parsedId = parseInt(medId, 10);
-        if (!parsedId) return;
-        const packTier = document.getElementById(`card-tier-${medId}`)?.value || 'UNIT';
+        const medicationId = String(medId ?? '').trim();
+        if (!medicationId) return;
+        const packTier = document.getElementById(`card-tier-${medId}`)?.value || '';
 
         if (offlineModeActive()) {
             try {
-                await addOfflineCartItem(parsedId, packTier);
+                await addOfflineCartItem(medicationId, packTier);
             } catch (error) {
                 alert(error.message || 'Unable to add this medication offline.');
             }
@@ -1307,24 +1324,35 @@
         try {
             const res = await fetch("{% url 'cart_add_item' %}", {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRFToken': '{{ csrf_token }}',
                     'X-Requested-With': 'XMLHttpRequest'
                 },
                 body: JSON.stringify({
-                    medication_id: parsedId,
+                    medication_id: medicationId,
                     quantity: 1,
                     pack_tier: packTier,
-                    buyer_type: currentBuyerType
+                    buyer_type: currentBuyerType === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL'
                 })
             });
-            const data = await res.json();
-            if (res.ok) {
-                await fetchCartContents();
-            } else {
-                alert(data.error || 'Failed to add medication to cart.');
+            const responseText = await res.text();
+            let data = null;
+            try {
+                data = responseText ? JSON.parse(responseText) : null;
+            } catch (parseError) {
+                console.warn('Cart add returned a non-JSON response:', parseError);
             }
+            if (!res.ok) {
+                alert(data?.error || responseText.trim() || `Failed to add medication to cart (HTTP ${res.status}).`);
+                return;
+            }
+            if (data?.success === false) {
+                alert(data.error || 'Failed to add medication to cart.');
+                return;
+            }
+            await fetchCartContents();
         } catch (e) {
             console.error('Error adding to cart:', e);
             alert('A network error occurred while adding to cart.');
@@ -1352,6 +1380,64 @@
         }
     }
 
+    function dismissCartInteractionAlert() {
+        const alert = document.getElementById('cartInteractionAlert');
+        if (alert) alert.hidden = true;
+        dismissedInteractionCartKey = currentInteractionCartKey;
+    }
+
+    function checkCartInteractions(items) {
+        const alert = document.getElementById('cartInteractionAlert');
+        if (!alert) return;
+        const distinctItems = new Map(
+            (items || []).map(item => [
+                String(item.medication_id ?? item.medication_uuid ?? item.name),
+                String(item.name || '').trim()
+            ]).filter(([, name]) => name)
+        );
+        const names = Array.from(distinctItems.values());
+        const cartKey = JSON.stringify(Array.from(distinctItems.keys()).sort());
+        currentInteractionCartKey = cartKey;
+        if (names.length < 2) {
+            lastInteractionRequestKey = '';
+            interactionCheckSequence += 1;
+            alert.hidden = true;
+            return;
+        }
+        if (cartKey === lastInteractionRequestKey) return;
+        lastInteractionRequestKey = cartKey;
+        alert.hidden = true;
+        if (dismissedInteractionCartKey === cartKey) return;
+
+        const sequence = ++interactionCheckSequence;
+        fetch('/api/ai/cart-check/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token }}',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({ medication_names: names })
+        }).then(async response => {
+            if (!response.ok) return;
+            const result = await response.json();
+            if (
+                sequence !== interactionCheckSequence ||
+                cartKey !== currentInteractionCartKey ||
+                !result.has_warning ||
+                dismissedInteractionCartKey === cartKey
+            ) return;
+            const severity = String(result.severity || 'unknown');
+            document.getElementById('cartInteractionSeverity').textContent =
+                `Clinical interaction alert • ${severity.toUpperCase()}`;
+            document.getElementById('cartInteractionSummary').textContent =
+                String(result.summary || 'Verify this combination with an authoritative reference.');
+            alert.hidden = false;
+        }).catch(error => {
+            console.debug('Optional AI interaction check unavailable:', error);
+        });
+    }
+
     function renderCart(cartData) {
         const container = document.getElementById('cartItemsContainer');
         const countBadge = document.getElementById('cartItemCountBadge');
@@ -1369,6 +1455,7 @@
         }
 
         if (!cartData.items || cartData.items.length === 0) {
+            checkCartInteractions([]);
             container.innerHTML = `
                 <div class="pos-cart-empty">
                     <strong>Your dispense cart is empty</strong><br>
@@ -1387,6 +1474,7 @@
             return;
         }
 
+        checkCartInteractions(cartData.items);
         container.innerHTML = '';
         cartData.items.forEach(item => {
             const row = document.createElement('div');

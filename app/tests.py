@@ -1,10 +1,12 @@
 import json
 import math
+from unittest.mock import Mock, patch
 from decimal import Decimal
 from datetime import timedelta
 from django.core import signing
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
-from django.test import TestCase, Client, RequestFactory
+from django.test import TestCase, Client, RequestFactory, SimpleTestCase
 from django.urls import reverse
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
@@ -15,8 +17,16 @@ from app.models import (
     PharmacySection, Medication, MedicationBatch, StockAuditLedger,
     Supplier, PurchaseOrder, Pharmacy, SalesTransaction, SalesTransactionItem
 )
+from app.ai_assistant import (
+    CartInteractionResult,
+    SupplierInvoiceItem,
+    SupplierInvoiceResult,
+    check_cart_interactions,
+    parse_supplier_invoice,
+)
 from app.tenancy import pharmacy_context, without_pharmacy_context
 from app.views import calculate_abc_classification, _resolve_tier_pricing
+from app.sync_client import _decode_json_response
 from app.offline_chain import (
     calculate_chain_hash,
     verify_outbox_chain,
@@ -26,6 +36,133 @@ from app.offline_chain import (
 from notifications.models import Notification
 
 User = get_user_model()
+
+
+class AIAssistantTests(SimpleTestCase):
+    def test_ai_checks_fail_open_without_configured_client(self):
+        with patch('app.ai_assistant.client', None):
+            self.assertFalse(
+                check_cart_interactions(['Medicine A', 'Medicine B'])['has_warning']
+            )
+            self.assertEqual(parse_supplier_invoice(b'image', 'image/png'), [])
+
+    def test_cart_check_uses_structured_response_schema(self):
+        client = Mock()
+        client.models.generate_content.return_value = Mock(
+            parsed=CartInteractionResult(
+                has_warning=True,
+                severity='moderate',
+                summary='Verify this combination.',
+            )
+        )
+        with patch('app.ai_assistant.client', client):
+            result = check_cart_interactions(['Medicine A', 'Medicine B'])
+
+        self.assertEqual(result['severity'], 'moderate')
+        self.assertTrue(result['has_warning'])
+        self.assertEqual(
+            client.models.generate_content.call_args.kwargs['config'].response_schema,
+            CartInteractionResult,
+        )
+
+    def test_cart_check_fails_open_on_network_timeout(self):
+        client = Mock()
+        client.models.generate_content.side_effect = TimeoutError()
+        with patch('app.ai_assistant.client', client):
+            result = check_cart_interactions(['Medicine A', 'Medicine B'])
+
+        self.assertFalse(result['has_warning'])
+        self.assertIn('temporarily unavailable', result['summary'])
+
+    def test_invoice_parser_returns_structured_items(self):
+        expected = SupplierInvoiceItem(
+            name='Medicine A',
+            sku='MED-1',
+            batch_number='B-1',
+            expiry_date='2027-01-01',
+            quantity=12,
+            cost_price=4.5,
+        )
+        client = Mock()
+        client.models.generate_content.return_value = Mock(
+            parsed=SupplierInvoiceResult(items=[expected])
+        )
+        with patch('app.ai_assistant.client', client):
+            result = parse_supplier_invoice(b'image', 'image/png')
+
+        self.assertEqual(result[0]['name'], 'Medicine A')
+        self.assertEqual(result[0]['quantity'], 12)
+
+
+class AIAssistantEndpointTests(TestCase):
+    def setUp(self):
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name='AI Test Pharmacy',
+            email='ai-pharmacy@example.org',
+        )
+        self.tenant_context = pharmacy_context(self.pharmacy.pk)
+        self.tenant_context.__enter__()
+        self.addCleanup(self.tenant_context.__exit__, None, None, None)
+        user = User.objects.create_user(
+            email='ai-admin@example.org',
+            password='Password123!',
+            role='ADMIN',
+        )
+        self.client.force_login(user)
+
+    @patch('app.views.check_cart_interactions')
+    def test_cart_check_endpoint_passes_medication_names(self, check_interactions):
+        check_interactions.return_value = {
+            'has_warning': False,
+            'severity': 'none',
+            'summary': '',
+        }
+        response = self.client.post(
+            reverse('ai_cart_check'),
+            data=json.dumps({'medication_names': ['Medicine A', 'Medicine B']}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        check_interactions.assert_called_once_with(['Medicine A', 'Medicine B'])
+
+    @patch('app.views.parse_supplier_invoice')
+    def test_invoice_endpoint_returns_extracted_items(self, parse_invoice):
+        parse_invoice.return_value = [{'name': 'Medicine A'}]
+        response = self.client.post(
+            reverse('ai_scan_invoice'),
+            {'image': SimpleUploadedFile('invoice.png', b'image', content_type='image/png')},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'items': [{'name': 'Medicine A'}]})
+
+
+class SyncResponseDecodingTests(SimpleTestCase):
+    class Response:
+        def __init__(self, body, status):
+            self.body = body
+            self.status = status
+
+        def read(self):
+            return self.body
+
+    def test_invalid_or_empty_body_reports_status_and_response_preview(self):
+        html_body = b"<html>" + (b"x" * 194) + b"TAIL_MARKER" + (b"y" * 30)
+        cases = (
+            (html_body, 502, html_body.decode("utf-8")[:200]),
+            (b"", 204, "<empty body>"),
+        )
+        for body, status_code, preview in cases:
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(
+                    RuntimeError, f"HTTP {status_code}"
+                ) as raised:
+                    _decode_json_response(self.Response(body, status_code))
+                self.assertIn(preview, str(raised.exception))
+                if body:
+                    self.assertNotIn(body.decode("utf-8")[200:], str(raised.exception))
 
 
 class ComprehensiveFRTests(TestCase):
@@ -567,6 +704,8 @@ class DispensingBuyerPricingTests(TestCase):
             unit='Capsules',
             selling_price_per_unit=Decimal('20.00'),
             carton_selling_price=Decimal('2000.00'),
+            units_per_sachet=10,
+            sachet_selling_price=Decimal('1800.00'),
             wholesale_discount_percent=Decimal('25.00'),
         )
         today = timezone.now().date()
@@ -604,6 +743,58 @@ class DispensingBuyerPricingTests(TestCase):
             _resolve_tier_pricing(self.medication, 'UNIT', 'WHOLESALE')[3],
             Decimal('13.50'),
         )
+
+    def test_cart_add_accepts_medication_uuid(self):
+        response = self._post_json('/dispense/cart/add/', {
+            'medication_id': str(self.medication.uuid),
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+            'buyer_type': 'RETAIL',
+        })
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertTrue(response.json()['success'])
+        self.assertEqual(
+            self.client.session['cart'][f'{self.medication.pk}:UNIT']['medication_id'],
+            self.medication.pk,
+        )
+
+    def test_cart_add_preserves_sachet_and_wholesale_selection(self):
+        for tier_key in ('pack_tier', 'package_tier', 'tier'):
+            with self.subTest(tier_key=tier_key):
+                session = self.client.session
+                session['cart'] = {}
+                session.save()
+                response = self._post_json('/dispense/cart/add/', {
+                    'medication_id': self.medication.pk,
+                    'quantity': 1,
+                    tier_key: 'sachet',
+                    'buyer_type': 'WHOLESALE',
+                })
+
+                self.assertEqual(response.status_code, 200, response.content.decode())
+                self.assertEqual(response.json()['pack_tier'], 'SACHET')
+                cart_item = next(iter(self.client.session['cart'].values()))
+                self.assertEqual(cart_item['pack_tier'], 'SACHET')
+                self.assertEqual(cart_item['buyer_type'], 'WHOLESALE')
+                self.assertEqual(cart_item['multiplier'], 10)
+                cart_contents = self.client.get('/dispense/cart/contents/').json()
+                self.assertEqual(cart_contents['items'][0]['pack_tier'], 'SACHET')
+
+    def test_cart_add_defaults_to_first_active_package_tier(self):
+        response = self._post_json('/dispense/cart/add/', {
+            'medication_id': self.medication.pk,
+            'quantity': 1,
+            'buyer_type': 'RETAIL',
+        })
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()['pack_tier'], 'SACHET')
+        cart_item = next(iter(self.client.session['cart'].values()))
+        self.assertEqual(cart_item['pack_tier'], 'SACHET')
+        self.assertEqual(cart_item['multiplier'], 10)
+        cart_contents = self.client.get('/dispense/cart/contents/').json()
+        self.assertEqual(cart_contents['items'][0]['pack_tier'], 'SACHET')
 
     def test_buyer_toggle_persists_and_reprices_cart(self):
         add_response = self._post_json('/dispense/cart/add/', {
