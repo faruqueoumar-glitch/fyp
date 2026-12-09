@@ -764,15 +764,19 @@
                 </div>
             </div>
 
+            <form id="checkoutForm" method="post" action="{% url 'checkout_and_dispense' %}">
+                {% csrf_token %}
+                <input type="hidden" id="checkoutBuyerType" name="buyer_type" value="{{ buyer_type|default:'RETAIL' }}">
+
             <!-- Patient Name & Payment Mode -->
             <div class="pos-form-grid-2">
                 <div>
                     <label class="pos-field-label" for="patientInfoInput">Patient Name / Prescription Ref (Optional unless prescription-only)</label>
-                    <input type="text" id="patientInfoInput" class="pos-input" placeholder="e.g. Adebayo Ibrahim / Rx #4089">
+                    <input type="text" id="patientInfoInput" name="customer_name" class="pos-input" placeholder="e.g. Adebayo Ibrahim / Rx #4089">
                 </div>
                 <div>
                     <label class="pos-field-label" for="paymentMethodSelect">Payment Mode <span style="color:#e11d48;">*</span></label>
-                    <select id="paymentMethodSelect" class="pos-input">
+                    <select id="paymentMethodSelect" name="payment_method" class="pos-input">
                         <option value="CASH" selected>Cash Payment (₦)</option>
                         <option value="POS_CARD">POS / Debit Card (₦)</option>
                         <option value="TRANSFER">Instant Bank Transfer (₦)</option>
@@ -788,12 +792,13 @@
                     <span style="font-size:10px; font-weight:700; color:#9f1239;">Mandatory Verification</span>
                 </div>
                 <div class="pos-form-grid-2" style="margin-bottom:0; gap:8px;">
-                    <input type="text" id="patientIdOrPhone" class="pos-input" placeholder="Patient Phone / NIN / Hosp ID *">
-                    <input type="text" id="prescriberName" class="pos-input" placeholder="Prescriber Full Name *">
-                    <input type="text" id="prescriberRegNo" class="pos-input" placeholder="MDCN / PCN Reg No. *">
-                    <input type="text" id="healthFacility" class="pos-input" placeholder="Hospital / Clinic (Optional)">
+                    <input type="text" id="patientIdOrPhone" name="customer_phone" class="pos-input" placeholder="Patient Phone / NIN / Hosp ID *">
+                    <input type="text" id="prescriberName" name="prescriber_name" class="pos-input" placeholder="Prescriber Full Name *">
+                    <input type="text" id="prescriberRegNo" name="prescriber_reg_no" class="pos-input" placeholder="MDCN / PCN Reg No. *">
+                    <input type="text" id="healthFacility" name="health_facility" class="pos-input" placeholder="Hospital / Clinic (Optional)">
                 </div>
             </div>
+            </form>
 
             <!-- Itemized Cart List -->
             <div id="cartItemsContainer" class="pos-cart-list">
@@ -810,9 +815,14 @@
                     </div>
                     <div class="pos-cart-row-right">
                         <span class="pos-cart-row-price">₦{{ item.subtotal }}</span>
-                        <button type="button" class="pos-remove-btn" onclick="removeCartItem('{{ item.cart_key|escapejs }}')" title="Remove item">
-                            <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
+                        <form method="post" action="{% url 'cart_remove_item' %}" class="pos-cart-remove-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="item_id" value="{{ item.cart_key }}">
+                            <input type="hidden" name="batch_id" value="">
+                            <button type="submit" class="pos-remove-btn" title="Remove item">
+                                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 01-1 1v3M4 7h16"/></svg>
+                            </button>
+                        </form>
                     </div>
                 </div>
                 {% empty %}
@@ -840,7 +850,7 @@
                 <div class="pos-form-grid-2" style="margin-bottom:10px;">
                     <div>
                         <label class="pos-field-label" for="cashTenderInput">Cash Tendered (₦)</label>
-                        <input type="number" id="cashTenderInput" class="pos-input" min="0" step="100" placeholder="e.g. 10000" oninput="calculateChange()">
+                        <input type="number" id="cashTenderInput" name="cash_tendered" form="checkoutForm" class="pos-input" min="0" step="100" placeholder="e.g. 10000" oninput="calculateChange()">
                     </div>
                     <div>
                         <label class="pos-field-label">Change Due (₦)</label>
@@ -849,7 +859,7 @@
                 </div>
                 <div>
                     <label class="pos-field-label" for="transactionNotesInput">Counseling Note</label>
-                    <input type="text" id="transactionNotesInput" class="pos-input" placeholder="Optional Note">
+                    <input type="text" id="transactionNotesInput" name="notes" form="checkoutForm" class="pos-input" placeholder="Optional Note">
                 </div>
             </div>
 
@@ -864,7 +874,7 @@
             </div>
 
             <!-- Primary Emerald Checkout Button -->
-            <button type="button" id="btnCheckout" onclick="processCheckout()" {% if not initial_cart_contents.items %}disabled{% endif %} class="pos-checkout-btn">
+            <button type="submit" id="btnCheckout" form="checkoutForm" {% if not initial_cart_contents.items %}disabled{% endif %} class="pos-checkout-btn">
                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                 <span>Dispense & Print Receipt</span>
             </button>
@@ -1277,7 +1287,9 @@
         const retailBtn = document.getElementById('modeBtnRetail');
         const wholesaleBtn = document.getElementById('modeBtnWholesale');
         const selectEl = document.getElementById('buyerTypeSelect');
+        const checkoutBuyerType = document.getElementById('checkoutBuyerType');
         if (selectEl) selectEl.value = mode;
+        if (checkoutBuyerType) checkoutBuyerType.value = mode;
 
         if (mode === 'WHOLESALE') {
             wholesaleBtn.className = 'pos-mode-btn active-wholesale';
@@ -1569,9 +1581,14 @@
 
                 <div class="pos-cart-row-right">
                     <span class="pos-cart-row-price">${formatNaira(item.subtotal)}</span>
-                    <button type="button" class="pos-remove-btn" onclick="removeCartItem('${item.cart_key}')" title="Remove item">
-                        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                    </button>
+                    <form method="post" action="{% url 'cart_remove_item' %}" class="pos-cart-remove-form">
+                        <input type="hidden" name="csrfmiddlewaretoken" value="${TEMPLATE_CSRF_TOKEN}">
+                        <input type="hidden" name="item_id" value="${item.cart_key}">
+                        <input type="hidden" name="batch_id" value="">
+                        <button type="submit" class="pos-remove-btn" title="Remove item">
+                            <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 011 1v3M4 7h16"/></svg>
+                        </button>
+                    </form>
                 </div>
             `;
             container.appendChild(row);
@@ -1653,30 +1670,6 @@
             await postCartAction("{% url 'cart_update_item' %}", {
                 cart_key: cartKey,
                 quantity: newQty
-            });
-        } catch (error) {
-            showCartActionError(error);
-        }
-    }
-
-    async function removeCartItem(cartKey) {
-        clearCartActionError();
-        if (offlineModeActive()) {
-            try {
-                await requireOfflineDispensePermission();
-                const cart = await window.PharmaAuditOfflineVault.getPosCart(OFFLINE_PHARMACY_ID);
-                if (!cart[cartKey]) throw new Error('Item is no longer in the offline cart.');
-                delete cart[cartKey];
-                await window.PharmaAuditOfflineVault.savePosCart(OFFLINE_PHARMACY_ID, cart);
-                renderCart(await getOfflineCartContents());
-            } catch (error) {
-                showCartActionError(error);
-            }
-            return;
-        }
-        try {
-            await postCartAction("{% url 'cart_remove_item' %}", {
-                cart_key: cartKey
             });
         } catch (error) {
             showCartActionError(error);

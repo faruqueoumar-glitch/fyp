@@ -85,6 +85,8 @@
     <!-- Flash Messages Toast System -->
     {% if messages %}
     <div
+      id="flash-messages"
+      aria-live="polite"
       class="fixed top-5 right-5 z-50 max-w-md w-full space-y-3 px-4 sm:px-0"
     >
       {% for message in messages %}
@@ -363,16 +365,27 @@
 <!-- Service Worker Registration -->
     <script>
     window.addEventListener('load', async () => {
+      const localDesktopHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
       if ('caches' in window) {
-        await Promise.all(
-          ['pharmaaudit-v1', 'pharmaaudit-v2'].map(name =>
-            caches.delete(name).catch(error => {
-              console.error(`Could not remove legacy cache ${name}:`, error);
-            })
-          )
-        );
+        try {
+          const cacheNames = localDesktopHost
+            ? await caches.keys()
+            : ['pharmaaudit-v1', 'pharmaaudit-v2'];
+          await Promise.all(cacheNames.map(name => caches.delete(name)));
+        } catch (error) {
+          console.error('Could not clear service worker caches:', error);
+        }
       }
       if ('serviceWorker' in navigator) {
+        if (localDesktopHost) {
+          try {
+            const registrations = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(registrations.map(registration => registration.unregister()));
+          } catch (error) {
+            console.error('Could not unregister local service workers:', error);
+          }
+          return;
+        }
         navigator.serviceWorker.register('/sw.js')
           .then(registration => {
             console.log('SW registered: ', registration);

@@ -4,6 +4,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction as db_transaction
 from django.utils import timezone
@@ -62,14 +63,26 @@ def _post_json(
     url: str,
     payload: dict,
     timeout: float = CLOUD_REQUEST_TIMEOUT_SECONDS,
+    headers: dict | None = None,
 ) -> dict:
+    request_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if headers:
+        request_headers.update(headers)
     req = Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=request_headers,
         method="POST",
     )
     return _request_json(req, timeout)
+
+
+def _sync_auth_headers(capability_token: str | None = None) -> dict:
+    token = capability_token or getattr(settings, "SYNC_CAPABILITY_TOKEN", "")
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def save_cloud_login_bundle(bundle: dict) -> User:
@@ -138,9 +151,11 @@ def sync_transactions_with_cloud(
     device_id: str,
     pharmacy_id: int,
     last_sync_timestamp: str = "",
+    capability_token: str | None = None,
 ) -> dict:
     """Bidirectional sync: push local Medication/Batch/Sales changes, then pull cloud updates."""
     base = cloud_base_url.rstrip("/")
+    auth_headers = _sync_auth_headers(capability_token)
     try:
         with pharmacy_context(pharmacy_id):
             med_fields = ["uuid"] + [f.name for f in Medication._meta.fields if f.name not in MED_SKIP]
@@ -176,6 +191,7 @@ def sync_transactions_with_cloud(
                     "salestransaction": tx_rows,
                 },
             },
+            headers=auth_headers,
         )
         acked_tx_uuids = push_resp.get("acked_uuids") or [row["uuid"] for row in tx_rows]
 
@@ -197,10 +213,11 @@ def sync_transactions_with_cloud(
         params = {"pharmacy_id": pharmacy_id}
         if last_sync_timestamp:
             params["last_sync_timestamp"] = last_sync_timestamp
-        pull_resp = _request_json(
+        pull_request = Request(
             f"{base}/api/sync/pull/?{urlencode(params)}",
-            CLOUD_REQUEST_TIMEOUT_SECONDS,
+            headers={"Accept": "application/json", **auth_headers},
         )
+        pull_resp = _request_json(pull_request, CLOUD_REQUEST_TIMEOUT_SECONDS)
 
         records = pull_resp.get("records", {})
         pulled_meds = records.get("medication", [])

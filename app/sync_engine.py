@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import threading
 import time
@@ -16,6 +17,8 @@ from .models import (
     SalesTransactionItem, StockAuditLedger, Pharmacy
 )
 from .tenancy import get_current_pharmacy_id, pharmacy_context
+
+logger = logging.getLogger(__name__)
 
 
 # ── Device ID Management ──────────────────────────────────────────────
@@ -185,6 +188,12 @@ class BackgroundSyncWorker(threading.Thread):
             self.peer_manager.stop()
 
     def _sync_cycle(self):
+        try:
+            self._sync_cycle_impl()
+        except RuntimeError as exc:
+            logger.warning("Background sync cycle failed: %s", " ".join(str(exc).splitlines()))
+
+    def _sync_cycle_impl(self):
         if os.environ.get("PHARMAAUDIT_STANDALONE") == "1" and os.environ.get("PHARMAAUDIT_DB_READY") != "1":
             return
         pharmacy_id = get_current_pharmacy_id()

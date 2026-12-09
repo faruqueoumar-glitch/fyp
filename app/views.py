@@ -1893,7 +1893,13 @@ def cart_update_item(request):
 
     try:
         data = _dispense_request_data(request)
-        cart_key = str(data.get('cart_key') or data.get('medication_id') or '').strip()
+        cart_key = str(
+            data.get('cart_key')
+            or data.get('item_id')
+            or data.get('batch_id')
+            or data.get('medication_id')
+            or ''
+        ).strip()
         if not cart_key:
             return _respond_dispense_action(
                 request,
@@ -1997,7 +2003,13 @@ def cart_remove_item(request):
 
     try:
         data = _dispense_request_data(request)
-        cart_key = str(data.get('cart_key') or data.get('medication_id') or '').strip()
+        cart_key = str(
+            data.get('cart_key')
+            or data.get('item_id')
+            or data.get('batch_id')
+            or data.get('medication_id')
+            or ''
+        ).strip()
         if not cart_key:
             return _respond_dispense_action(
                 request,
@@ -2181,8 +2193,10 @@ def checkout_and_dispense(request):
             value = data.get(key, default)
             return str(value if value is not None else '').strip()
 
-        patient_info = text_value('patient_info')
-        patient_id_or_phone = text_value('patient_id_or_phone')
+        patient_info = text_value('patient_info') or text_value('customer_name')
+        patient_id_or_phone = (
+            text_value('patient_id_or_phone') or text_value('customer_phone')
+        )
         prescriber_name = text_value('prescriber_name')
         prescriber_reg_no = text_value('prescriber_reg_no')
         health_facility = text_value('health_facility')

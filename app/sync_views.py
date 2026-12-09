@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.core.exceptions import PermissionDenied
 from django.core import signing
 from django.contrib.auth import authenticate, get_user_model
-from django.contrib.auth.decorators import login_required
+from django.conf import settings
 from django.db import transaction as db_transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -13,7 +13,6 @@ from django.utils.dateparse import parse_date, parse_datetime
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
 
 from .models import (
     CustomUser, Medication, MedicationBatch, Pharmacy, PharmacySection,
@@ -93,15 +92,59 @@ def _serialize_val(val):
 MED_SKIP = {"id", "uuid", "pharmacy", "section", "supplier"}
 BATCH_SKIP = {"id", "uuid", "pharmacy", "medication", "supplier"}
 TX_SKIP = {"id", "uuid", "pharmacy", "pharmacist"}
+SYNC_CAPABILITY_SALT = "app.offline-capabilities.v1"
+
+
+def _authenticate_sync_request(request):
+    if request.user.is_authenticated:
+        return True
+
+    authorization = request.headers.get("Authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return False
+
+    try:
+        claims = signing.loads(
+            token.strip(),
+            salt=SYNC_CAPABILITY_SALT,
+            max_age=getattr(settings, "SYNC_CAPABILITY_TOKEN_MAX_AGE_SECONDS", 18 * 60 * 60),
+        )
+        user_id = int(claims["user_id"])
+        pharmacy_id = int(claims["pharmacy_id"])
+        expires_at = int(claims["expires_at"])
+    except (signing.BadSignature, KeyError, TypeError, ValueError):
+        return False
+
+    if expires_at <= int(timezone.now().timestamp()) or pharmacy_id <= 0:
+        return False
+
+    user = CustomUser._base_manager.filter(pk=user_id, is_active=True).first()
+    if not user or claims.get("role") != user.role:
+        return False
+    if user.pharmacy_id and user.pharmacy_id != pharmacy_id:
+        return False
+    if not user.pharmacy_id and not user.is_superuser:
+        return False
+
+    request.user = user
+    request.pharmacy_id = pharmacy_id
+    return True
+
+
+class JsonSyncView(View):
+    def http_method_not_allowed(self, request, *args, **kwargs):
+        return JsonResponse({"error": "Method not allowed"}, status=405)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
-@method_decorator(login_required, name="dispatch")
-class SyncPushView(View):
+class SyncPushView(JsonSyncView):
     """POST /api/sync/push/"""
 
-    @method_decorator(require_POST)
     def post(self, request, *args, **kwargs):
+        if not _authenticate_sync_request(request):
+            return JsonResponse({"error": "Authentication required"}, status=401)
+
         payload = json_body_decode(request.body)
         if not isinstance(payload, dict):
             return JsonResponse({"error": "Invalid JSON"}, status=400)
@@ -717,11 +760,11 @@ class SyncPushView(View):
 
 
 @method_decorator(csrf_exempt, name="dispatch")
-class SyncPullView(View):
+class SyncPullView(JsonSyncView):
     """GET /api/sync/pull/?pharmacy_id=<id>&last_sync_timestamp=<iso>"""
 
     def get(self, request, *args, **kwargs):
-        if not request.user.is_authenticated:
+        if not _authenticate_sync_request(request):
             return JsonResponse({"error": "Authentication required"}, status=401)
 
         pharmacy_id = _resolve_pharmacy_id(request)

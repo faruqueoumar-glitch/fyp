@@ -7,7 +7,7 @@ from datetime import timedelta
 from django.core import signing
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
-from django.test import TestCase, Client, RequestFactory, SimpleTestCase
+from django.test import TestCase, Client, RequestFactory, SimpleTestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
@@ -27,7 +27,8 @@ from app.ai_assistant import (
 )
 from app.tenancy import pharmacy_context, without_pharmacy_context
 from app.views import calculate_abc_classification, _resolve_tier_pricing
-from app.sync_client import _decode_json_response
+from app.sync_client import _decode_json_response, _sync_auth_headers
+from app.sync_engine import BackgroundSyncWorker
 from app.offline_chain import (
     calculate_chain_hash,
     verify_outbox_chain,
@@ -164,6 +165,29 @@ class SyncResponseDecodingTests(SimpleTestCase):
                 self.assertIn(preview, str(raised.exception))
                 if body:
                     self.assertNotIn(body.decode("utf-8")[200:], str(raised.exception))
+
+    @override_settings(SYNC_CAPABILITY_TOKEN='configured-capability')
+    def test_sync_client_uses_the_configured_capability_token(self):
+        self.assertEqual(
+            _sync_auth_headers(),
+            {'Authorization': 'Bearer configured-capability'},
+        )
+        self.assertEqual(
+            _sync_auth_headers('explicit-capability'),
+            {'Authorization': 'Bearer explicit-capability'},
+        )
+
+
+class BackgroundSyncWorkerTests(SimpleTestCase):
+    def test_runtime_errors_are_logged_without_a_thread_traceback(self):
+        worker = BackgroundSyncWorker()
+        with patch.object(worker, '_sync_cycle_impl', side_effect=RuntimeError('sync failed\nretry later')):
+            with self.assertLogs('app.sync_engine', level='WARNING') as captured:
+                worker._sync_cycle()
+
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn('sync failed retry later', captured.output[0])
+        self.assertNotIn('\n', captured.output[0])
 
 
 class ComprehensiveFRTests(TestCase):
@@ -826,7 +850,7 @@ class DispensingBuyerPricingTests(TestCase):
 
         remove_form_response = self.client.post(
             reverse('cart_remove_item'),
-            {'cart_key': second_cart_key},
+            {'item_id': second_cart_key, 'batch_id': ''},
         )
         self.assertRedirects(remove_form_response, reverse('fefo_dispense'))
         self._post_json(reverse('cart_add_item'), {
@@ -847,12 +871,18 @@ class DispensingBuyerPricingTests(TestCase):
         checkout_response = self.client.post(
             reverse('checkout_and_dispense'),
             {
-                'patient_info': '',
-                'patient_id_or_phone': '',
+                'customer_name': '',
+                'customer_phone': '',
                 'payment_method': 'CASH',
+                'buyer_type': 'RETAIL',
+                'notes': 'Form checkout test',
             },
+            follow=True,
         )
-        self.assertRedirects(checkout_response, reverse('fefo_dispense'))
+        self.assertTrue(any(
+            'Dispense and Sale completed successfully!' in str(message)
+            for message in checkout_response.context['messages']
+        ))
 
         empty_cart = self.client.get(reverse('cart_get_contents')).json()
         self.assertEqual(empty_cart['items'], [])
@@ -865,6 +895,30 @@ class DispensingBuyerPricingTests(TestCase):
             affected_entity='Medication',
             entity_pk=str(self.medication.pk),
         ).exists())
+
+    def test_cart_delete_and_checkout_render_native_csrf_forms(self):
+        self._post_json(reverse('cart_add_item'), {
+            'medication_id': self.medication.pk,
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+        })
+
+        response = self.client.get(reverse('fefo_dispense'))
+
+        self.assertContains(response, 'pos-cart-remove-form')
+        self.assertContains(response, 'name="item_id"')
+        self.assertContains(response, 'name="batch_id"')
+        self.assertContains(response, 'name="csrfmiddlewaretoken"')
+        self.assertContains(response, 'id="checkoutForm"')
+        self.assertContains(response, 'action="/dispense/checkout/"')
+        self.assertContains(response, 'name="customer_name"')
+        self.assertContains(response, 'name="customer_phone"')
+        self.assertContains(response, 'name="buyer_type"')
+        self.assertContains(response, 'name="payment_method"')
+        self.assertContains(response, 'name="prescriber_name"')
+        self.assertContains(response, 'name="prescriber_reg_no"')
+        self.assertContains(response, 'name="health_facility"')
+        self.assertContains(response, 'form="checkoutForm"')
 
     def test_cart_add_preserves_sachet_and_wholesale_selection(self):
         for tier_key in ('pack_tier', 'package_tier', 'tier'):
@@ -1615,6 +1669,43 @@ class HybridSyncPullTests(TestCase):
         response = self.client.get('/api/sync/pull/')
 
         self.assertEqual(response.status_code, 401)
+
+    def test_push_auth_failure_is_json_and_never_redirects_to_login(self):
+        self.client.logout()
+
+        response = self.client.post(
+            '/api/sync/push/',
+            data=json.dumps({
+                'device_id': 'UNAUTHENTICATED-DEVICE',
+                'pharmacy_id': self.pharmacy.pk,
+                'tables': {},
+            }),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertEqual(response.json(), {'error': 'Authentication required'})
+        self.assertNotIn('Location', response)
+
+    def test_push_accepts_a_signed_bearer_capability_token(self):
+        token = self.client.get('/api/sync/pull/').json()['capability_token']
+        self.client.logout()
+
+        response = self.client.post(
+            '/api/sync/push/',
+            data=json.dumps({
+                'device_id': 'BEARER-TEST-DEVICE',
+                'pharmacy_id': self.pharmacy.pk,
+                'tables': {},
+            }),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {token}',
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertEqual(response.json()['device_id'], 'BEARER-TEST-DEVICE')
 
     def test_authenticated_layout_loads_offline_sync_client(self):
         response = self.client.get('/dashboard/')
