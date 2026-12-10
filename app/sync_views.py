@@ -1636,28 +1636,155 @@ def _serialize_full_branch_bundle(pharm):
 
 
 def _ingest_full_branch_bundle(bundle, device_id="founder-sync"):
+    from django.db import IntegrityError
+
     p_info = bundle.get("pharmacy") or {}
     branch_code = str(p_info.get("branch_code") or "").strip()
-    p_email = str(p_info.get("email") or "").strip()
-    if not branch_code and not p_email:
+    p_email = str(p_info.get("email") or "").strip().lower()
+    p_uuid_raw = str(p_info.get("uuid") or "").strip()
+    if not branch_code and not p_email and not p_uuid_raw:
         return None
 
     pharm = None
-    if branch_code:
+    if p_uuid_raw:
+        try:
+            pharm = Pharmacy._base_manager.filter(uuid=uuid.UUID(p_uuid_raw)).first()
+        except Exception:
+            pass
+    if not pharm and branch_code:
         pharm = Pharmacy._base_manager.filter(branch_code=branch_code).first()
     if not pharm and p_email:
         pharm = Pharmacy._base_manager.filter(email__iexact=p_email).first()
-    if not pharm:
-        pharm = Pharmacy.objects.create(
-            shop_name=p_info.get("shop_name") or "Synced Pharmacy",
-            email=p_email or f"branch-{Pharmacy._base_manager.count() + 1}@pharmaaudit.local",
-            branch_code=branch_code or None,
-        )
 
-    _upsert_pharmacy(pharm.id, p_info)
-    for u_rec in bundle.get("users") or []:
-        _upsert_branch_user(u_rec, pharm.id, device_id)
-    _apply_cloud_records_to_local(pharm.id, bundle, device_id)
+    if not pharm:
+        safe_email = p_email or f"branch-{Pharmacy._base_manager.count() + 1}@pharmaaudit.local"
+        if Pharmacy._base_manager.filter(email__iexact=safe_email).exists():
+            local_part, _, domain_part = safe_email.partition("@")
+            safe_email = f"{local_part}+{Pharmacy._base_manager.count() + 1}@{domain_part or 'pharmaaudit.local'}"
+        safe_code = branch_code or None
+        if safe_code and Pharmacy._base_manager.filter(branch_code=safe_code).exists():
+            safe_code = None
+        with db_transaction.atomic():
+            pharm = Pharmacy.objects.create(
+                shop_name=p_info.get("shop_name") or "Synced Pharmacy",
+                email=safe_email,
+                branch_code=safe_code,
+            )
+
+    try:
+        with db_transaction.atomic():
+            _upsert_pharmacy(pharm.id, p_info)
+    except IntegrityError:
+        pass
+
+    with pharmacy_context(pharm.id):
+        for u_rec in bundle.get("users") or []:
+            if not isinstance(u_rec, dict):
+                continue
+            if u_rec.get("is_superuser") or u_rec.get("is_staff"):
+                continue
+            u_email = str(u_rec.get("email") or "").strip().lower()
+            if not u_email or "@" not in u_email:
+                continue
+
+            existing_u = CustomUser._base_manager.filter(email__iexact=u_email).first()
+            if not existing_u and u_rec.get("uuid"):
+                try:
+                    existing_u = CustomUser._base_manager.filter(uuid=uuid.UUID(str(u_rec["uuid"]))).first()
+                except Exception:
+                    pass
+            u_pha_id = str(u_rec.get("pha_user_id") or "").strip()
+            if not existing_u and u_pha_id:
+                existing_u = CustomUser._base_manager.filter(pha_user_id=u_pha_id).first()
+
+            role = str(u_rec.get("role") or "PHARMACIST").strip().upper()
+            if role not in USER_SYNC_ROLES:
+                role = "PHARMACIST"
+            pwd_hash = str(u_rec.get("password_hash") or u_rec.get("password") or "").strip()
+            valid_hash = _is_valid_django_password_hash(pwd_hash)
+
+            try:
+                with db_transaction.atomic():
+                    if existing_u:
+                        if existing_u.is_superuser:
+                            continue
+                        existing_u.pharmacy_id = pharm.id
+                        if u_rec.get("first_name") is not None:
+                            existing_u.first_name = str(u_rec["first_name"]).strip()
+                        if u_rec.get("last_name") is not None:
+                            existing_u.last_name = str(u_rec["last_name"]).strip()
+                        if u_rec.get("role"):
+                            existing_u.role = role
+                        for f_name in ("phone_number", "license_number", "job_title", "avatar_data"):
+                            if u_rec.get(f_name) is not None:
+                                setattr(existing_u, f_name, u_rec[f_name])
+                        if "is_active" in u_rec and u_rec["is_active"] is not None:
+                            existing_u.is_active = bool(u_rec["is_active"])
+                        if valid_hash:
+                            existing_u.password = pwd_hash
+                        existing_u.is_superuser = False
+                        existing_u.is_staff = False
+                        existing_u.save()
+                    else:
+                        ck = {
+                            "email": u_email,
+                            "pharmacy_id": pharm.id,
+                            "first_name": str(u_rec.get("first_name") or "").strip(),
+                            "last_name": str(u_rec.get("last_name") or "").strip(),
+                            "role": role,
+                            "phone_number": str(u_rec.get("phone_number") or "").strip(),
+                            "license_number": str(u_rec.get("license_number") or "").strip(),
+                            "job_title": str(u_rec.get("job_title") or "").strip(),
+                            "avatar_data": u_rec.get("avatar_data") or "",
+                            "device_id": str(u_rec.get("device_id") or device_id or "")[:64],
+                            "is_active": bool(u_rec.get("is_active", True)),
+                            "is_superuser": False,
+                            "is_staff": False,
+                        }
+                        if u_pha_id and not CustomUser._base_manager.filter(pha_user_id=u_pha_id).exists():
+                            ck["pha_user_id"] = u_pha_id
+                        if u_rec.get("uuid"):
+                            try:
+                                uid_val = uuid.UUID(str(u_rec["uuid"]))
+                                if not CustomUser._base_manager.filter(uuid=uid_val).exists():
+                                    ck["uuid"] = uid_val
+                            except Exception:
+                                pass
+                        new_u = CustomUser(**ck)
+                        if valid_hash:
+                            new_u.password = pwd_hash
+                        else:
+                            new_u.set_unusable_password()
+                        new_u.save()
+            except IntegrityError:
+                pass
+
+        helper = SyncPushView()
+        for m in bundle.get("medication") or []:
+            try:
+                with db_transaction.atomic():
+                    if m.get("uuid"):
+                        Medication._base_manager.filter(uuid=m["uuid"]).exclude(pharmacy_id=pharm.id).update(pharmacy_id=pharm.id)
+                    helper._sync_medication(m, pharm.id, device_id, [])
+            except Exception:
+                pass
+        for b in bundle.get("medicationbatch") or []:
+            try:
+                with db_transaction.atomic():
+                    if b.get("uuid"):
+                        MedicationBatch._base_manager.filter(uuid=b["uuid"]).exclude(pharmacy_id=pharm.id).update(pharmacy_id=pharm.id)
+                    helper._sync_medication_batch(b, pharm.id, device_id, [])
+            except Exception:
+                pass
+        for tx in bundle.get("salestransaction") or []:
+            try:
+                with db_transaction.atomic():
+                    if tx.get("uuid"):
+                        SalesTransaction._base_manager.filter(uuid=tx["uuid"]).exclude(pharmacy_id=pharm.id).update(pharmacy_id=pharm.id)
+                    helper._sync_sale(tx, pharm.id, device_id, [])
+            except Exception:
+                pass
+
     return pharm
 
 
@@ -1737,9 +1864,8 @@ class FounderCloudBridgeSyncView(JsonSyncView):
                     pass
 
             cloud_bundles = cloud_res.get("branches") or []
-            with db_transaction.atomic():
-                for b in cloud_bundles:
-                    _ingest_full_branch_bundle(b, device_id="founder-cloud-pull")
+            for b in cloud_bundles:
+                _ingest_full_branch_bundle(b, device_id="founder-cloud-pull")
 
             return JsonResponse({
                 "status": "ok",
@@ -1768,7 +1894,7 @@ class FounderCloudBridgeSyncView(JsonSyncView):
                 if m:
                     detail = m.group(1).strip()
             return JsonResponse(
-                {"status": "cloud_error", "error": f"Cloud HTTP {exc.code}: {detail[:200]}"},
+                {"status": "cloud_error", "error": f"Cloud HTTP {exc.code}: {detail[:260]}"},
                 status=502,
             )
         except Exception as exc:
@@ -1786,6 +1912,8 @@ class FounderCloudSyncView(View):
     """
 
     def post(self, request):
+        from django.db import IntegrityError
+
         try:
             try:
                 body = json.loads(request.body.decode("utf-8") or "{}")
@@ -1860,32 +1988,39 @@ class FounderCloudSyncView(View):
                     status=403,
                 )
 
-            with db_transaction.atomic():
-                for b in incoming_branches:
-                    _ingest_full_branch_bundle(b, device_id="founder-local-push")
+            for b in incoming_branches:
+                _ingest_full_branch_bundle(b, device_id="founder-local-push")
 
             if f_email and not CustomUser._base_manager.filter(email__iexact=f_email).exists():
                 first_pharm = Pharmacy._base_manager.order_by("id").first()
-                su = CustomUser(
-                    email=f_email,
-                    first_name=str(f_user.get("first_name") or "Founder"),
-                    last_name=str(f_user.get("last_name") or ""),
-                    role="ADMIN",
-                    is_superuser=True,
-                    is_staff=True,
-                    is_active=True,
-                    password=f_pwd_hash,
-                )
+                su_kwargs = {
+                    "email": f_email,
+                    "first_name": str(f_user.get("first_name") or "Founder"),
+                    "last_name": str(f_user.get("last_name") or ""),
+                    "role": "ADMIN",
+                    "is_superuser": True,
+                    "is_staff": True,
+                    "is_active": True,
+                    "password": f_pwd_hash,
+                }
                 if f_pha_id and not CustomUser._base_manager.filter(pha_user_id=f_pha_id).exists():
-                    su.pha_user_id = f_pha_id
+                    su_kwargs["pha_user_id"] = f_pha_id
                 try:
-                    su.save()
+                    with db_transaction.atomic():
+                        su = CustomUser(**su_kwargs)
+                        su.save()
+                        matched_founder = su
                 except Exception:
                     if first_pharm is not None:
-                        su.pharmacy = first_pharm
-                        with pharmacy_context(first_pharm.id):
-                            su.save()
-                matched_founder = su
+                        try:
+                            with pharmacy_context(first_pharm.id):
+                                with db_transaction.atomic():
+                                    su_kwargs["pharmacy"] = first_pharm
+                                    su = CustomUser(**su_kwargs)
+                                    su.save()
+                                    matched_founder = su
+                        except IntegrityError:
+                            pass
 
             all_cloud_bundles = [
                 _serialize_full_branch_bundle(p)
