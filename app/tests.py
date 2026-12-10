@@ -996,6 +996,50 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertContains(dispensing_page, 'processOfflineCheckout')
         self.assertContains(dispensing_page, 'Offline Verified — Pending Cloud Sync')
 
+    def test_sales_history_filters_and_exports_itemized_audit(self):
+        sales_tx = SalesTransaction.objects.create(
+            pharmacist=self.user,
+            total_amount_naira=Decimal('15.00'),
+            payment_method='BANK_TRANSFER',
+            buyer_type='WHOLESALE',
+        )
+        SalesTransactionItem.objects.create(
+            sales_transaction=sales_tx,
+            medication=self.medication,
+            buyer_type='WHOLESALE',
+            pack_tier='UNIT',
+            pack_quantity=1,
+            pack_price_naira=Decimal('15.00'),
+            retail_unit_price_naira=Decimal('20.00'),
+            quantity_sold=1,
+            unit_price_naira=Decimal('15.00'),
+            subtotal_naira=Decimal('15.00'),
+        )
+
+        response = self.client.get(reverse('sales_history'), {
+            'period': 'today',
+            'view': 'sheet',
+            'payment_method': 'TRANSFER',
+            'buyer_type': 'WHOLESALE',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Wholesale Test Medicine')
+        self.assertEqual(response.context['total_revenue'], Decimal('15.00'))
+        self.assertEqual(response.context['total_units_sold'], 1)
+        self.assertEqual(response.context['transfer_total'], Decimal('15.00'))
+        self.assertEqual(response.context['wholesale_total'], Decimal('15.00'))
+        self.assertEqual(reverse('cart_set_buyer_type'), '/cart/set-buyer-type/')
+
+        export = self.client.get(reverse('sales_history'), {
+            'period': 'today',
+            'export': 'sheet_csv',
+        })
+        self.assertEqual(export.status_code, 200)
+        self.assertTrue(export.content.startswith(b'\xef\xbb\xbf'))
+        self.assertIn(b'Wholesale Test Medicine', export.content)
+        self.assertIn(b'Payment-Mode Reconciliation', export.content)
+
     def test_pharmacist_can_submit_dispense_form_and_see_cart_in_json_and_page(self):
         pharmacist = User.objects.create_user(
             email='dispensing-pharmacist@example.org',
@@ -1716,3 +1760,84 @@ class HybridSyncPullTests(TestCase):
         self.assertContains(response, 'js/storage_adapter.js')
         self.assertContains(response, 'js/offline_vault.js')
         self.assertContains(response, 'js/sync_status.js')
+
+
+class AccountAndPharmacySyncTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from .models import Pharmacy
+        User = get_user_model()
+        self.pharmacy = Pharmacy.objects.create(
+            shop_name="Local Branch Pharmacy",
+            email="branch@pharmaaudit.test",
+            branch_code="BR-SYNC-01",
+            address="12 Broad Street, Lagos",
+        )
+        from .tenancy import pharmacy_context
+        with pharmacy_context(self.pharmacy.id):
+            self.admin = User.objects.create_user(
+                email="admin@pharmaaudit.test",
+                password="StrongPassword123!",
+                first_name="Branch",
+                last_name="Admin",
+                role="ADMIN",
+                pharmacy=self.pharmacy,
+            )
+        self.client.force_login(self.admin)
+
+    def test_push_and_pull_syncs_pharmacy_and_branch_users_safely(self):
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.hashers import make_password
+        User = get_user_model()
+        hashed = make_password("CashierPass2026!")
+
+        push_resp = self.client.post(
+            "/api/sync/push/",
+            data=json.dumps({
+                "device_id": "dev-branch-01",
+                "pharmacy_id": self.pharmacy.id,
+                "pharmacy": {
+                    "shop_name": "Updated Cloud Pharmacy Name",
+                    "phone_number": "+2348000001111",
+                },
+                "users": [
+                    {
+                        "email": "cashier.sync@pharmaaudit.test",
+                        "first_name": "Ada",
+                        "last_name": "Okafor",
+                        "role": "CASHIER",
+                        "password_hash": hashed,
+                        "is_active": True,
+                    },
+                    {
+                        "email": "rogue.super@pharmaaudit.test",
+                        "first_name": "Rogue",
+                        "last_name": "User",
+                        "role": "ADMIN",
+                        "is_superuser": True,
+                        "password_hash": hashed,
+                    },
+                ],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(push_resp.status_code, 200)
+        body = push_resp.json()
+        self.assertEqual(body["users_synced"], 1)
+        self.assertTrue(body["pharmacy_synced"])
+
+        self.pharmacy.refresh_from_db()
+        self.assertEqual(self.pharmacy.shop_name, "Updated Cloud Pharmacy Name")
+
+        synced_user = User.objects.get(email="cashier.sync@pharmaaudit.test")
+        self.assertEqual(synced_user.pharmacy_id, self.pharmacy.id)
+        self.assertFalse(synced_user.is_superuser)
+        self.assertTrue(synced_user.check_password("CashierPass2026!"))
+        self.assertFalse(User.objects.filter(email="rogue.super@pharmaaudit.test").exists())
+
+        pull_resp = self.client.get(f"/api/sync/pull/?pharmacy_id={self.pharmacy.id}")
+        self.assertEqual(pull_resp.status_code, 200)
+        pull_data = pull_resp.json()
+        emails = [u["email"] for u in pull_data["users"]]
+        self.assertIn("cashier.sync@pharmaaudit.test", emails)
+        self.assertEqual(pull_data["pharmacy"]["shop_name"], "Updated Cloud Pharmacy Name")

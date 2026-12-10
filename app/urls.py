@@ -5,6 +5,7 @@ from .sync_views import (
     OfflineLoginSyncView,
     SyncPullView,
     SyncPushView,
+    CloudBridgeSyncView,
     SyncStatusView,
 )
 
@@ -40,6 +41,7 @@ urlpatterns = [
     path('api/sync/push/', SyncPushView.as_view(), name='sync_push'),
     path('api/sync/pull/', SyncPullView.as_view(), name='sync_pull'),
     path('api/sync/status/', SyncStatusView.as_view(), name='sync_status'),
+    path('api/sync/cloud-bridge/', CloudBridgeSyncView.as_view(), name='sync_cloud_bridge'),
     path('api/auth/offline-login-sync/', OfflineLoginSyncView.as_view(), name='offline_login_sync'),
     path('api/auth/link-offline-account/', LinkOfflineAccountView.as_view(), name='link_offline_account'),
     path('api/ai/cart-check/', views.ai_cart_check_view, name='ai_cart_check'),
@@ -62,8 +64,9 @@ urlpatterns = [
 
     # FEFO Dispense & Point of Sale (POS) Cart System
     path('dispense/', views.fefo_dispense_view, name='fefo_dispense'),
+    path('cart/set-buyer-type/', views.cart_set_buyer_type, name='cart_set_buyer_type'),
     path('dispense/cart/add/', views.cart_add_item, name='cart_add_item'),
-    path('dispense/cart/buyer-type/', views.cart_set_buyer_type, name='cart_set_buyer_type'),
+    path('dispense/cart/buyer-type/', views.cart_set_buyer_type, name='cart_set_buyer_type_legacy'),
     path('dispense/cart/update/', views.cart_update_item, name='cart_update_item'),
     path('dispense/cart/remove/', views.cart_remove_item, name='cart_remove_item'),
     path('dispense/cart/contents/', views.cart_get_contents, name='cart_get_contents'),

@@ -1,3 +1,6 @@
+import os
+import urllib.error
+import urllib.request
 import json
 import uuid
 from datetime import datetime
@@ -132,6 +135,197 @@ def _authenticate_sync_request(request):
     return True
 
 
+
+USER_SYNC_ROLES = {choice[0] for choice in getattr(CustomUser, "ROLE_CHOICES", [])} or {
+    "ADMIN", "PHARMACIST", "CASHIER", "TECHNICIAN"
+}
+
+
+def _is_valid_django_password_hash(value):
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    if not val or val.startswith("!"):
+        return False
+    return val.count("$") >= 2
+
+
+def _serialize_pharmacy(pharmacy):
+    return {
+        "shop_name": pharmacy.shop_name,
+        "email": pharmacy.email,
+        "address": pharmacy.address,
+        "physical_address": pharmacy.physical_address,
+        "branch_code": pharmacy.branch_code,
+        "phone_number": pharmacy.phone_number,
+        "contact_phone": pharmacy.contact_phone,
+        "pcn_license_no": pharmacy.pcn_license_no,
+        "pcn_license_number": pharmacy.pcn_license_number,
+        "authenticity_statement": pharmacy.authenticity_statement,
+        "logo_data": pharmacy.logo_data,
+        "is_active": bool(pharmacy.is_active),
+        "activation_status": pharmacy.activation_status,
+    }
+
+
+def _upsert_pharmacy(pharmacy_id, pharmacy_data, audit_entries=None):
+    if not isinstance(pharmacy_data, dict) or not pharmacy_data:
+        return False
+    pharmacy = Pharmacy.objects.filter(pk=pharmacy_id).first()
+    if not pharmacy:
+        return False
+
+    updatable = [
+        "shop_name", "address", "physical_address", "phone_number",
+        "contact_phone", "pcn_license_no", "pcn_license_number",
+        "authenticity_statement", "logo_data",
+    ]
+    changed = []
+    for field in updatable:
+        val = pharmacy_data.get(field)
+        if val is not None and str(val).strip() != "":
+            if getattr(pharmacy, field) != val:
+                setattr(pharmacy, field, val)
+                changed.append(field)
+
+    new_email = str(pharmacy_data.get("email") or "").strip().lower()
+    if new_email and new_email != (pharmacy.email or "").lower():
+        if not Pharmacy.objects.exclude(pk=pharmacy.pk).filter(email__iexact=new_email).exists():
+            pharmacy.email = new_email
+            changed.append("email")
+
+    new_code = str(pharmacy_data.get("branch_code") or "").strip()
+    if new_code and new_code != (pharmacy.branch_code or ""):
+        if not Pharmacy.objects.exclude(pk=pharmacy.pk).filter(branch_code=new_code).exists():
+            pharmacy.branch_code = new_code
+            changed.append("branch_code")
+
+    if changed:
+        pharmacy.save(update_fields=changed)
+        if audit_entries is not None:
+            audit_entries.append({
+                "action_type": "SYNC_PHARMACY",
+                "entity_pk": str(pharmacy.pk),
+            })
+    return bool(changed)
+
+
+def _serialize_user(user):
+    return {
+        "uuid": str(user.uuid),
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "role": user.role,
+        "pha_user_id": user.pha_user_id,
+        "phone_number": user.phone_number,
+        "license_number": user.license_number,
+        "job_title": user.job_title,
+        "avatar_data": user.avatar_data,
+        "device_id": user.device_id,
+        "is_active": bool(user.is_active),
+        "password_hash": user.password,
+    }
+
+
+def _upsert_branch_user(rec, pharmacy_id, device_id="", audit_entries=None):
+    if get_current_pharmacy_id() == pharmacy_id:
+        return _upsert_branch_user_impl(rec, pharmacy_id, device_id, audit_entries)
+    with pharmacy_context(pharmacy_id):
+        return _upsert_branch_user_impl(rec, pharmacy_id, device_id, audit_entries)
+
+
+def _upsert_branch_user_impl(rec, pharmacy_id, device_id="", audit_entries=None):
+    if not isinstance(rec, dict):
+        return None
+    # Security guardrail: never allow sync to create or modify superusers/staff
+    if rec.get("is_superuser") or rec.get("is_staff"):
+        return None
+
+    email = str(rec.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        return None
+
+    existing = CustomUser._base_manager.filter(email__iexact=email).first()
+    if existing:
+        if existing.is_superuser:
+            return None
+        if existing.pharmacy_id and existing.pharmacy_id != pharmacy_id:
+            return None
+
+    if not existing and rec.get("uuid"):
+        try:
+            uid_obj = uuid.UUID(str(rec["uuid"]))
+            existing = CustomUser._base_manager.filter(uuid=uid_obj, pharmacy_id=pharmacy_id).first()
+        except (ValueError, TypeError, AttributeError):
+            pass
+
+    role = str(rec.get("role") or "PHARMACIST").strip().upper()
+    if role not in USER_SYNC_ROLES:
+        role = "PHARMACIST"
+
+    password_hash = str(rec.get("password_hash") or rec.get("password") or "").strip()
+    has_valid_hash = _is_valid_django_password_hash(password_hash)
+
+    if existing:
+        existing.pharmacy_id = pharmacy_id
+        if rec.get("first_name") is not None:
+            existing.first_name = str(rec["first_name"]).strip()
+        if rec.get("last_name") is not None:
+            existing.last_name = str(rec["last_name"]).strip()
+        if rec.get("role"):
+            existing.role = role
+        for extra_field in ("phone_number", "license_number", "job_title", "avatar_data"):
+            if rec.get(extra_field) is not None:
+                setattr(existing, extra_field, rec[extra_field])
+        if "is_active" in rec and rec["is_active"] is not None:
+            existing.is_active = bool(rec["is_active"])
+        if has_valid_hash:
+            existing.password = password_hash
+        existing.is_superuser = False
+        existing.is_staff = False
+        existing.save()
+        user_obj = existing
+    else:
+        create_kwargs = {
+            "email": email,
+            "pharmacy_id": pharmacy_id,
+            "first_name": str(rec.get("first_name") or "").strip(),
+            "last_name": str(rec.get("last_name") or "").strip(),
+            "role": role,
+            "phone_number": str(rec.get("phone_number") or "").strip(),
+            "license_number": str(rec.get("license_number") or "").strip(),
+            "job_title": str(rec.get("job_title") or "").strip(),
+            "avatar_data": rec.get("avatar_data") or "",
+            "device_id": str(rec.get("device_id") or device_id or "").strip(),
+            "is_active": bool(rec.get("is_active", True)),
+            "is_staff": False,
+            "is_superuser": False,
+        }
+        if rec.get("uuid"):
+            try:
+                create_kwargs["uuid"] = uuid.UUID(str(rec["uuid"]))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        pha_id = str(rec.get("pha_user_id") or "").strip()
+        if pha_id and not CustomUser._base_manager.filter(pha_user_id=pha_id).exists():
+            create_kwargs["pha_user_id"] = pha_id
+
+        user_obj = CustomUser(**create_kwargs)
+        if has_valid_hash:
+            user_obj.password = password_hash
+        else:
+            user_obj.set_unusable_password()
+        user_obj.save()
+
+    if audit_entries is not None:
+        audit_entries.append({
+            "action_type": "SYNC_USER",
+            "entity_pk": str(user_obj.uuid),
+        })
+    return user_obj.email
+
+
 class JsonSyncView(View):
     def http_method_not_allowed(self, request, *args, **kwargs):
         return JsonResponse({"error": "Method not allowed"}, status=405)
@@ -171,7 +365,8 @@ class SyncPushView(JsonSyncView):
                 }, status=409)
 
         audit_entries = []
-        acked = {"medication": [], "medicationbatch": [], "salestransaction": []}
+        acked = {"medication": [], "medicationbatch": [], "salestransaction": [], "users": []}
+        pharmacy_synced = False
         acked_idempotency_keys = []
         replayed_idempotency_keys = []
         quarantine_idempotency_keys = []
@@ -238,9 +433,23 @@ class SyncPushView(JsonSyncView):
                     "reason": f"Audit record received from device {device_id}",
                 })
 
+            pharmacy_payload = payload.get("pharmacy") or payload.get("branch_settings")
+            if isinstance(pharmacy_payload, dict):
+                pharmacy_synced = _upsert_pharmacy(pharmacy_id, pharmacy_payload, audit_entries)
+
+            users_payload = payload.get("users")
+            if not isinstance(users_payload, list):
+                users_payload = tables.get("users", []) if isinstance(tables, dict) else []
+            for user_rec in users_payload:
+                synced_email = _upsert_branch_user(user_rec, pharmacy_id, device_id, audit_entries)
+                if synced_email:
+                    acked["users"].append(synced_email)
+
         return JsonResponse({
             "status": "ok",
             "audit_entries_created": len(audit_entries),
+            "pharmacy_synced": pharmacy_synced,
+            "users_synced": len(acked["users"]),
             "acked": acked,
             "acked_uuids": acked["salestransaction"],
             "acked_idempotency_keys": acked_idempotency_keys,
@@ -821,6 +1030,7 @@ class SyncPullView(JsonSyncView):
                 records["stockauditedger"].append({k: _serialize_val(v) for k, v in a.items()})
 
             pharmacy = Pharmacy.objects.get(pk=pharmacy_id)
+            pharmacy_data = _serialize_pharmacy(pharmacy)
             branch_settings = {
                 "shop_name": pharmacy.shop_name,
                 "branch_code": pharmacy.branch_code,
@@ -832,6 +1042,14 @@ class SyncPullView(JsonSyncView):
                 "authenticity_statement": pharmacy.authenticity_statement,
                 "logo_data": pharmacy.logo_data,
             }
+            branch_users = [
+                _serialize_user(u)
+                for u in CustomUser._base_manager.filter(
+                    pharmacy_id=pharmacy_id,
+                    is_superuser=False,
+                ).order_by("id")
+            ]
+            records["users"] = branch_users
 
         issued_at = int(timezone.now().timestamp())
         capabilities = sorted({
@@ -859,6 +1077,8 @@ class SyncPullView(JsonSyncView):
 
         response = JsonResponse({
             "records": records,
+            "pharmacy": pharmacy_data,
+            "users": branch_users,
             "branch_settings": branch_settings,
             "capability_payload": capability_payload,
             "capability_token": capability_token,
@@ -891,8 +1111,8 @@ class SyncStatusView(View):
 @method_decorator(csrf_exempt, name="dispatch")
 class OfflineLoginSyncView(View):
     """POST /api/auth/offline-login-sync/
-    Authenticates a cloud account online and returns user profile + password hash
-    + that user's SalesTransaction records so local db.sqlite3 can support offline login.
+    Authenticates a cloud account online (by email or username) and returns user profile,
+    password hash, pharmacy details, and capability token so local SQLite can support offline login.
     """
 
     def post(self, request, *args, **kwargs):
@@ -901,16 +1121,17 @@ class OfflineLoginSyncView(View):
         except Exception:
             return JsonResponse({"error": "Invalid JSON"}, status=400)
 
-        username = (payload.get("username") or "").strip()
+        identifier = (payload.get("email") or payload.get("username") or "").strip().lower()
         password = payload.get("password") or ""
 
-        user = authenticate(request, username=username, password=password)
+        user = authenticate(request, email=identifier, password=password)
+        if user is None:
+            user = authenticate(request, username=identifier, password=password)
         if user is None:
             return JsonResponse({"error": "Invalid credentials"}, status=401)
 
-        from .models import SalesTransaction
-
         pharmacy_id = getattr(user, "pharmacy_id", None)
+        pharmacy_obj = Pharmacy.objects.filter(pk=pharmacy_id).first() if pharmacy_id else None
         qs = SalesTransaction.objects.filter(pharmacist=user)
         if pharmacy_id:
             qs = qs.filter(pharmacy_id=pharmacy_id)
@@ -921,23 +1142,38 @@ class OfflineLoginSyncView(View):
                 "transaction_ref": tx.transaction_ref,
                 "total_amount_naira": str(tx.total_amount_naira),
                 "payment_method": tx.payment_method,
-                "buyer_type": getattr(tx, "buyer_type", "END_USER"),
+                "buyer_type": getattr(tx, "buyer_type", "RETAIL"),
                 "updated_at": tx.updated_at.isoformat() if getattr(tx, "updated_at", None) else None,
             }
             for tx in qs.order_by("-created_at")
         ]
 
+        capability_token = ""
+        if pharmacy_id:
+            issued_at = int(timezone.now().timestamp())
+            capability_token = signing.dumps(
+                {
+                    "version": 1,
+                    "user_id": user.pk,
+                    "pharmacy_id": pharmacy_id,
+                    "role": user.role,
+                    "is_admin": bool(user.is_admin),
+                    "is_superuser": bool(user.is_superuser),
+                    "issued_at": issued_at,
+                    "expires_at": issued_at + 18 * 60 * 60,
+                },
+                salt=SYNC_CAPABILITY_SALT,
+            )
+
+        user_payload = _serialize_user(user)
+        user_payload["username"] = user.email
+
         return JsonResponse({
             "status": "ok",
             "pharmacy_id": pharmacy_id,
-            "user": {
-                "username": user.username,
-                "email": user.email,
-                "first_name": user.first_name,
-                "last_name": user.last_name,
-                "password_hash": user.password,  # Pre-hashed Django string; serve over HTTPS only
-                "is_active": user.is_active,
-            },
+            "pharmacy": _serialize_pharmacy(pharmacy_obj) if pharmacy_obj else None,
+            "capability_token": capability_token,
+            "user": user_payload,
             "transactions": transactions,
         })
 
@@ -955,47 +1191,173 @@ class LinkOfflineAccountView(View):
         except Exception:
             return JsonResponse({"error": "Invalid JSON"}, status=400)
 
-        username = (payload.get("username") or "").strip()
+        email = (payload.get("email") or payload.get("username") or "").strip().lower()
         password_hash = (payload.get("password_hash") or "").strip()
-        email = (payload.get("email") or "").strip()
-        first_name = (payload.get("first_name") or "").strip()
-        last_name = (payload.get("last_name") or "").strip()
+        if not email or "@" not in email or not _is_valid_django_password_hash(password_hash):
+            return JsonResponse({"error": "Valid email and password_hash are required"}, status=400)
 
-        if not username or not password_hash:
-            return JsonResponse({"error": "username and password_hash are required"}, status=400)
-
-        pharmacy_id = None
-        with pharmacy_context():
-            pharmacy_id = pharmacy_context.get_current_pharmacy_id()
-        pharmacy_id = pharmacy_id or payload.get("pharmacy_id")
+        pharmacy_id = _resolve_pharmacy_id(request, payload)
         if not pharmacy_id:
-            return JsonResponse({"error": "No pharmacy context"}, status=400)
+            return JsonResponse({"error": "No authorized pharmacy context"}, status=401)
 
-        User = get_user_model()
-        with pharmacy_context(pharmacy_id):
-            user, created = User.objects.get_or_create(
-                username=username,
-                defaults={
-                    "email": email,
-                    "first_name": first_name,
-                    "last_name": last_name,
-                    "pharmacy_id": pharmacy_id,
-                    "password": password_hash,
-                },
-            )
-            if not created:
-                user.password = password_hash
-                if email:
-                    user.email = email
-                if first_name:
-                    user.first_name = first_name
-                if last_name:
-                    user.last_name = last_name
-                user.save(update_fields=["password", "email", "first_name", "last_name"])
+        existed = CustomUser._base_manager.filter(email__iexact=email).exists()
+        synced_email = _upsert_branch_user(
+            {
+                "email": email,
+                "password_hash": password_hash,
+                "first_name": payload.get("first_name") or "",
+                "last_name": payload.get("last_name") or "",
+                "role": payload.get("role") or "PHARMACIST",
+                "phone_number": payload.get("phone_number") or "",
+                "license_number": payload.get("license_number") or "",
+                "job_title": payload.get("job_title") or "",
+                "is_active": True,
+            },
+            pharmacy_id=pharmacy_id,
+            device_id=str(payload.get("device_id") or "offline-link"),
+        )
+        if not synced_email:
+            return JsonResponse({"error": "Account could not be linked"}, status=403)
 
         return JsonResponse({
             "status": "ok",
-            "created": created,
-            "username": user.username,
+            "created": not existed,
+            "email": synced_email,
+            "username": synced_email,
             "pharmacy_id": pharmacy_id,
         })
+
+
+def _cloud_http_json(url, method="GET", payload=None, bearer_token="", timeout=12):
+    headers = {"Accept": "application/json"}
+    data = None
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8")
+        return resp.status, json.loads(raw) if raw else {}
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class CloudBridgeSyncView(JsonSyncView):
+    """POST /api/sync/cloud-bridge/
+    Bridges local SQLite with PythonAnywhere when CLOUD_SYNC_URL is configured:
+    1. Pushes local Pharmacy profile, branch CustomUser accounts, and pending records UP.
+    2. Pulls cloud Pharmacy profile, branch CustomUser accounts, and records DOWN.
+    """
+
+    def post(self, request, *args, **kwargs):
+        if not _authenticate_sync_request(request):
+            return JsonResponse({"error": "Authentication required"}, status=401)
+
+        payload = json_body_decode(request.body)
+        cloud_url = (
+            str(payload.get("cloud_url") or "").strip()
+            or getattr(settings, "CLOUD_SYNC_URL", "")
+            or os.getenv("CLOUD_SYNC_URL", "")
+        ).strip().rstrip("/")
+        if not cloud_url:
+            return JsonResponse({
+                "status": "local_only",
+                "message": "No CLOUD_SYNC_URL configured; running in local standalone mode.",
+            })
+
+        pharmacy_id = _resolve_pharmacy_id(request, payload)
+        if not pharmacy_id:
+            return JsonResponse({"error": "No pharmacy context"}, status=400)
+
+        device_id = str(payload.get("device_id") or "local-bridge").strip()
+        bearer_token = (
+            str(payload.get("cloud_token") or "").strip()
+            or getattr(settings, "CLOUD_SYNC_TOKEN", "")
+            or os.getenv("CLOUD_SYNC_TOKEN", "")
+        ).strip()
+        cloud_pharmacy_id = int(payload.get("cloud_pharmacy_id") or pharmacy_id)
+
+        try:
+            # Optional credential login against PythonAnywhere to obtain capability_token
+            cloud_email = str(payload.get("cloud_email") or "").strip()
+            cloud_password = str(payload.get("cloud_password") or "")
+            if not bearer_token and cloud_email and cloud_password:
+                _, auth_data = _cloud_http_json(
+                    f"{cloud_url}/api/auth/offline-login-sync/",
+                    method="POST",
+                    payload={"email": cloud_email, "password": cloud_password},
+                )
+                bearer_token = str(auth_data.get("capability_token") or "")
+                if auth_data.get("pharmacy_id"):
+                    cloud_pharmacy_id = int(auth_data["pharmacy_id"])
+
+            with pharmacy_context(pharmacy_id):
+                local_pharmacy = Pharmacy.objects.get(pk=pharmacy_id)
+                local_users = [
+                    _serialize_user(u)
+                    for u in CustomUser._base_manager.filter(
+                        pharmacy_id=pharmacy_id,
+                        is_superuser=False,
+                    )
+                ]
+                med_fields = ["uuid"] + [f.name for f in Medication._meta.fields if f.name not in MED_SKIP]
+                local_meds = [
+                    {k: _serialize_val(v) for k, v in row.items()}
+                    for row in Medication.objects.filter(pharmacy_id=pharmacy_id).values(*med_fields)
+                ]
+
+            push_body = {
+                "device_id": device_id,
+                "pharmacy_id": cloud_pharmacy_id,
+                "pharmacy": _serialize_pharmacy(local_pharmacy),
+                "users": local_users,
+                "tables": {
+                    "medication": local_meds,
+                },
+            }
+            _, push_res = _cloud_http_json(
+                f"{cloud_url}/api/sync/push/",
+                method="POST",
+                payload=push_body,
+                bearer_token=bearer_token,
+            )
+
+            _, pull_res = _cloud_http_json(
+                f"{cloud_url}/api/sync/pull/?pharmacy_id={cloud_pharmacy_id}",
+                method="GET",
+                bearer_token=bearer_token,
+            )
+
+            pulled_users = 0
+            with pharmacy_context(pharmacy_id), db_transaction.atomic():
+                if isinstance(pull_res.get("pharmacy"), dict):
+                    _upsert_pharmacy(pharmacy_id, pull_res["pharmacy"])
+                for u_rec in pull_res.get("users") or []:
+                    if _upsert_branch_user(u_rec, pharmacy_id, device_id):
+                        pulled_users += 1
+                sync_helper = SyncPushView()
+                records = pull_res.get("records") or {}
+                for med_rec in records.get("medication") or []:
+                    sync_helper._sync_medication(med_rec, pharmacy_id, device_id, [])
+                for batch_rec in records.get("medicationbatch") or []:
+                    sync_helper._sync_medication_batch(batch_rec, pharmacy_id, device_id, [])
+
+            return JsonResponse({
+                "status": "ok",
+                "cloud_url": cloud_url,
+                "users_pushed": push_res.get("users_synced", len(local_users)),
+                "users_pulled": pulled_users,
+                "server_timestamp": timezone.now().isoformat(),
+            })
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            return JsonResponse(
+                {"status": "cloud_error", "error": f"Cloud HTTP {exc.code}: {err_body[:200]}"},
+                status=exc.code if exc.code in (401, 403) else 502,
+            )
+        except Exception as exc:
+            return JsonResponse(
+                {"status": "offline", "error": f"Cloud server unreachable: {exc}"},
+                status=503,
+            )

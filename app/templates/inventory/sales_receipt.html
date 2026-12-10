@@ -86,6 +86,7 @@
 <div class="mx-auto">
   <div class="no-print mx-auto mb-2 flex w-full max-w-[300px] items-center justify-between gap-2">
     <a href="{% url 'fefo_dispense' %}" class="rounded border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">Back to POS</a>
+    <a href="{% url 'sales_history' %}?period=today&view=sheet" class="rounded border border-emerald-300 px-2 py-1 text-xs font-bold text-emerald-800">Today's Sheet</a>
     <button type="button" onclick="window.print()" class="rounded bg-emerald-700 px-3 py-1 text-xs font-bold text-white">Print receipt</button>
   </div>
 

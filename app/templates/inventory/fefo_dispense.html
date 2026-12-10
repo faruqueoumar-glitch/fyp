@@ -8,6 +8,7 @@
     .pos-shell {
         max-width: 1460px;
         margin: 0 auto;
+        padding-bottom: 92px;
         display: flex;
         flex-direction: column;
         gap: 18px;
@@ -211,6 +212,51 @@
         overflow-y: auto;
         padding-right: 4px;
     }
+    .pos-catalog-table-wrap {
+        overflow-x: auto;
+    }
+    .pos-catalog-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+        text-align: left;
+    }
+    .pos-catalog-table th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        padding: 10px 8px;
+        background: #f8fafc;
+        color: #64748b;
+        font-size: 10px;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+    .pos-catalog-table td {
+        padding: 9px 8px;
+        border-top: 1px solid #e2e8f0;
+    }
+    .pos-view-toggle {
+        display: inline-flex;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 10px;
+        background: #f1f5f9;
+    }
+    .pos-view-btn {
+        padding: 6px 10px;
+        border: 0;
+        border-radius: 8px;
+        color: #475569;
+        background: transparent;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+    .pos-view-btn.active {
+        color: #fff;
+        background: #0f172a;
+    }
     @media (max-width: 640px) {
         .pos-med-grid {
             grid-template-columns: 1fr;
@@ -232,6 +278,9 @@
         box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
     }
     .pos-med-card.hidden-card {
+        display: none !important;
+    }
+    .pos-catalog-row.hidden-card {
         display: none !important;
     }
     .pos-med-add-form {
@@ -677,6 +726,10 @@
         <div class="pos-panel">
             <div class="pos-panel-header">
                 <h2 class="pos-panel-title">Select Medication from Stock</h2>
+                <div class="pos-view-toggle" role="group" aria-label="Stock display">
+                    <button type="button" class="pos-view-btn active" id="stockListViewBtn" onclick="setCatalogView('list')">Stock List</button>
+                    <button type="button" class="pos-view-btn" id="stockCardsViewBtn" onclick="setCatalogView('cards')">Cards</button>
+                </div>
                 <div class="pos-mode-switch" role="group" aria-label="Pricing mode">
                     <button type="button" id="modeBtnRetail" onclick="setBuyerMode('RETAIL')" class="pos-mode-btn">Retail</button>
                     <button type="button" id="modeBtnWholesale" onclick="setBuyerMode('WHOLESALE')" class="pos-mode-btn">Wholesale</button>
@@ -691,18 +744,62 @@
             <div class="pos-search-wrap">
                 <input type="text" id="catalogSearchInput"
                        class="pos-search-input"
-                       placeholder="Search medication by name, SKU, or FEFO batch code..."
+                       placeholder="Search medication, SKU, section, or FEFO batch code..."
                        oninput="filterCatalogCards()"
                        onkeydown="handleSearchEnter(event)">
                 <span id="visibleMedCount" class="pos-search-count">{{ medications|length }} items</span>
             </div>
 
-            <!-- 2-Column Medication Card Grid -->
-            <div id="catalogGridContainer" class="pos-med-grid">
+            <div id="catalogListContainer" class="pos-catalog-table-wrap">
+                <table class="pos-catalog-table">
+                    <thead>
+                        <tr>
+                            <th>Medication / SKU</th>
+                            <th>Section</th>
+                            <th>FEFO Batch / Expiry</th>
+                            <th>Available</th>
+                            <th>Tier</th>
+                            <th>Price</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for med in medications %}
+                        <tr class="pos-catalog-row"
+                            data-med-id="{{ med.id }}"
+                            data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }} {{ med.fefo_batch.batch_number|default:''|lower }}">
+                            <td>
+                                <strong>{{ med.name }}</strong>
+                                <span class="block text-[10px] text-slate-500">{{ med.sku }}</span>
+                            </td>
+                            <td>{{ med.section.name|default:"General" }}</td>
+                            <td>{{ med.fefo_batch.batch_number|default:"N/A" }}<span class="block text-[10px] text-slate-500">{{ med.fefo_batch.expiry_date|date:"Y-m-d"|default:"" }}</span></td>
+                            <td>{{ med.non_expired_stock }} {{ med.unit }}</td>
+                            <td>
+                                <select id="list-tier-{{ med.id }}" class="pos-tier-select" onchange="syncCatalogTier('{{ med.id }}', this.value)">
+                                    <option value="UNIT">Unit</option>
+                                    <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet</option>
+                                    <option value="CARTON">Carton</option>
+                                </select>
+                            </td>
+                            <td><span id="list-price-{{ med.id }}">&#8358;{{ med.selling_price_per_unit|floatformat:2 }}</span></td>
+                            <td>
+                                <button type="button" class="pos-add-btn" onclick="quickAddMedication('{{ med.id }}', document.getElementById('list-tier-{{ med.id }}').value)" {% if med.non_expired_stock <= 0 %}disabled{% endif %}>+ Add</button>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="7" class="text-center">No medications found in active inventory.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Cards view retains the full existing quick-add controls. -->
+            <div id="catalogGridContainer" class="pos-med-grid" style="display:none;">
                 {% for med in medications %}
                 <div class="pos-med-card"
                      data-med-id="{{ med.id }}"
-                     data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }}">
+                     data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }} {{ med.fefo_batch.batch_number|default:''|lower }}">
                     <div>
                         <div class="pos-med-top">
                             <div>
@@ -776,11 +873,10 @@
                 </div>
                 <div>
                     <label class="pos-field-label" for="paymentMethodSelect">Payment Mode <span style="color:#e11d48;">*</span></label>
-                    <select id="paymentMethodSelect" name="payment_method" class="pos-input">
-                        <option value="CASH" selected>Cash Payment (₦)</option>
-                        <option value="POS_CARD">POS / Debit Card (₦)</option>
-                        <option value="TRANSFER">Instant Bank Transfer (₦)</option>
-                        <option value="INSURANCE">Health Insurance / HMO</option>
+                    <select id="paymentMethodSelect" name="payment_method" class="pos-input" onchange="toggleCashTender()">
+                        {% for code, label in payment_methods %}
+                        <option value="{{ code }}" {% if code == 'CASH' %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
                     </select>
                 </div>
             </div>
@@ -847,6 +943,7 @@
 
             <!-- Cash Tendered, Change Due & Counseling Note -->
             <div class="pos-tender-box">
+                <div id="cashTenderFields">
                 <div class="pos-form-grid-2" style="margin-bottom:10px;">
                     <div>
                         <label class="pos-field-label" for="cashTenderInput">Cash Tendered (₦)</label>
@@ -856,6 +953,7 @@
                         <label class="pos-field-label">Change Due (₦)</label>
                         <div id="changeDueDisplay" class="pos-change-pill">₦0.00</div>
                     </div>
+                </div>
                 </div>
                 <div>
                     <label class="pos-field-label" for="transactionNotesInput">Counseling Note</label>
@@ -880,6 +978,45 @@
             </button>
         </div>
     </div>
+    <section class="pos-panel" aria-labelledby="todayAuditTitle">
+        <div class="pos-panel-header">
+            <div>
+                <h2 id="todayAuditTitle" class="pos-panel-title">Today's Live Sales Audit Sheet</h2>
+                <p class="text-xs text-slate-500">Each dispensed line item appears here immediately after checkout.</p>
+            </div>
+            <a href="{% url 'sales_history' %}?period=today&view=sheet&export=sheet_csv" class="pos-action-btn">Download Today's CSV</a>
+        </div>
+        <div class="flex flex-wrap gap-2 mb-4" aria-label="Today's payment totals">
+            <span class="pos-badge-blue">Cash: &#8358;<b id="todayCashTotal">{{ today_cash_total|floatformat:2 }}</b></span>
+            <span class="pos-badge-blue">POS: &#8358;<b id="todayPosTotal">{{ today_pos_total|floatformat:2 }}</b></span>
+            <span class="pos-badge-blue">Transfer: &#8358;<b id="todayTransferTotal">{{ today_transfer_total|floatformat:2 }}</b></span>
+            <span class="pos-badge-blue">USSD: &#8358;<b id="todayUssdTotal">{{ today_ussd_total|floatformat:2 }}</b></span>
+        </div>
+        <div class="pos-catalog-table-wrap">
+            <table class="pos-catalog-table">
+                <thead>
+                    <tr>
+                        <th>Date / Time</th><th>Receipt</th><th>Medication</th><th>SKU</th>
+                        <th>Tier / Qty</th><th>Base Units</th><th>Payment</th><th>Buyer</th><th>Line Total</th>
+                    </tr>
+                </thead>
+                <tbody id="todayAuditRows">
+                    {% for item in today_line_items %}
+                    <tr>
+                        <td>{{ item.created_at|date:"Y-m-d H:i" }}</td>
+                        <td><a class="text-emerald-700 font-bold" href="{% url 'sales_receipt' item.transaction_ref %}">{{ item.transaction_ref }}</a></td>
+                        <td>{{ item.medication_name }}</td><td>{{ item.sku }}</td>
+                        <td>{{ item.pack_quantity }} × {{ item.pack_tier }}</td>
+                        <td>{{ item.quantity_sold }} {{ item.unit }}</td><td>{{ item.payment_method }}</td>
+                        <td>{{ item.buyer_type }}</td><td>&#8358;{{ item.subtotal_naira|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr id="todayAuditEmpty"><td colspan="9" class="py-8 text-center text-slate-500">No sales recorded today.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
 </div>
 
 <!-- 80mm Thermal Receipt Modal -->
@@ -993,6 +1130,12 @@
         }
         syncModeButtons(currentBuyerType);
         hydrateCatalogCards();
+        setCatalogView('list');
+        toggleCashTender();
+        document.getElementById('checkoutForm')?.addEventListener('submit', event => {
+            event.preventDefault();
+            processCheckout();
+        });
         if (offlineModeActive()) {
             fetchCartContents();
         } else {
@@ -1281,6 +1424,16 @@
         if (priceEl) {
             priceEl.textContent = formatNaira(activePrice);
         }
+        const listPriceEl = document.getElementById(`list-price-${medId}`);
+        if (listPriceEl) listPriceEl.textContent = formatNaira(activePrice);
+        const listTierSelect = document.getElementById(`list-tier-${medId}`);
+        if (listTierSelect) listTierSelect.value = tier;
+    }
+
+    function toggleCashTender() {
+        const cashSelected = document.getElementById('paymentMethodSelect')?.value === 'CASH';
+        const cashBox = document.getElementById('cashTenderFields');
+        if (cashBox) cashBox.style.display = cashSelected ? '' : 'none';
     }
 
     function syncModeButtons(mode) {
@@ -1350,15 +1503,38 @@
     function filterCatalogCards() {
         const query = (document.getElementById('catalogSearchInput')?.value || '').trim().toLowerCase();
         const cards = document.querySelectorAll('.pos-med-card');
+        const rows = document.querySelectorAll('.pos-catalog-row');
         let visible = 0;
+        rows.forEach(row => {
+            const match = !query || (row.dataset.search || '').includes(query);
+            row.classList.toggle('hidden-card', !match);
+            if (match) visible++;
+        });
         cards.forEach(card => {
             const haystack = card.dataset.search || '';
             const match = !query || haystack.includes(query);
             card.classList.toggle('hidden-card', !match);
-            if (match) visible++;
         });
         const countEl = document.getElementById('visibleMedCount');
         if (countEl) countEl.textContent = `${visible} item${visible === 1 ? '' : 's'}`;
+    }
+
+    function setCatalogView(mode) {
+        const list = document.getElementById('catalogListContainer');
+        const cards = document.getElementById('catalogGridContainer');
+        const listButton = document.getElementById('stockListViewBtn');
+        const cardsButton = document.getElementById('stockCardsViewBtn');
+        const showList = mode !== 'cards';
+        if (list) list.style.display = showList ? '' : 'none';
+        if (cards) cards.style.display = showList ? 'none' : '';
+        listButton?.classList.toggle('active', showList);
+        cardsButton?.classList.toggle('active', !showList);
+    }
+
+    function syncCatalogTier(medId, tier) {
+        const cardTier = document.getElementById(`card-tier-${medId}`);
+        if (cardTier) cardTier.value = tier;
+        refreshCardPricing(medId);
     }
 
     function handleSearchEnter(event) {
@@ -1366,7 +1542,11 @@
         event.preventDefault();
         const visibleCards = Array.from(document.querySelectorAll('.pos-med-card:not(.hidden-card)'));
         if (visibleCards.length === 1) {
-            quickAddMedication(visibleCards[0].dataset.medId);
+            const medId = visibleCards[0].dataset.medId;
+            const listIsVisible = document.getElementById('catalogListContainer')?.style.display !== 'none';
+            const listTier = document.getElementById(`list-tier-${medId}`)?.value;
+            if (listIsVisible && listTier) quickAddMedication(medId, listTier);
+            else quickAddMedication(medId);
         }
     }
 
@@ -1375,11 +1555,16 @@
         return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     }
 
-    function quickAddMedication(medId) {
+    function quickAddMedication(medId, selectedTier) {
         const form = document.getElementById(`card-tier-${medId}`)?.closest('form');
         if (!form) {
             alert('Cart Error: The medication add form is unavailable.');
             return;
+        }
+        const cardTier = document.getElementById(`card-tier-${medId}`);
+        if (selectedTier && cardTier) {
+            cardTier.value = selectedTier;
+            refreshCardPricing(medId);
         }
         try {
             form.requestSubmit();
@@ -1726,6 +1911,84 @@
         }
     }
 
+    function updateTodayAudit(saleData) {
+        const rows = document.getElementById('todayAuditRows');
+        if (!rows) return;
+        document.getElementById('todayAuditEmpty')?.remove();
+
+        const paymentLabels = {
+            CASH: 'Cash (₦)',
+            POS_CARD: 'POS / Debit Card (₦)',
+            BANK_TRANSFER: 'Bank Transfer (₦)',
+            USSD: 'USSD (₦)'
+        };
+        let lineUnits = 0;
+        (saleData.dispensed_items || []).forEach(item => {
+            lineUnits += Number(item.quantity || 0);
+            const row = document.createElement('tr');
+            const when = saleData.created_at_iso
+                ? new Date(saleData.created_at_iso).toLocaleString()
+                : new Date().toLocaleString();
+            cells.push(when);
+            const receiptCell = document.createElement('td');
+            const receiptLink = document.createElement('a');
+            receiptLink.className = 'text-emerald-700 font-bold';
+            receiptLink.href = `/dispense/receipt/${encodeURIComponent(saleData.transaction_ref)}/`;
+            receiptLink.textContent = saleData.transaction_ref || '';
+            receiptCell.appendChild(receiptLink);
+            row.appendChild(document.createElement('td')).textContent = when;
+            row.appendChild(receiptCell);
+            [
+                item.name || 'Medication',
+                item.sku || 'N/A',
+                `${item.pack_quantity || 1} × ${String(item.pack_tier || 'UNIT').toLowerCase()}`,
+                `${item.quantity || 0} ${item.unit || 'Units'}`,
+                paymentLabels[saleData.payment_method_code] || saleData.payment_method || '',
+                saleData.buyer_type || '',
+                formatNaira(item.subtotal)
+            ].forEach(value => {
+                const cell = document.createElement('td');
+                cell.textContent = value;
+                row.appendChild(cell);
+            });
+            rows.prepend(row);
+        });
+
+        const amount = Number(saleData.total_amount_naira) || 0;
+        const currentTotal = Number(
+            (document.getElementById('kpiTodaySales')?.textContent || '').replace(/[^\d.-]/g, '')
+        ) || 0;
+        const currentTransactions = Number.parseInt(
+            (document.getElementById('kpiTodayTxBadge')?.textContent || '').replace(/[^\d]/g, ''),
+            10
+        ) || 0;
+        const currentUnits = Number.parseInt(
+            (document.getElementById('kpiTodayUnits')?.textContent || '').replace(/[^\d]/g, ''),
+            10
+        ) || 0;
+        const salesValue = document.getElementById('kpiTodaySales');
+        const transactionBadge = document.getElementById('kpiTodayTxBadge');
+        const unitValue = document.getElementById('kpiTodayUnits');
+        if (salesValue) salesValue.textContent = formatNaira(currentTotal + amount);
+        if (transactionBadge) {
+            const count = currentTransactions + 1;
+            transactionBadge.textContent = `${count} sale${count === 1 ? '' : 's'}`;
+        }
+        if (unitValue) unitValue.textContent = `${currentUnits + lineUnits} Units`;
+
+        const totalTarget = {
+            CASH: 'todayCashTotal',
+            POS_CARD: 'todayPosTotal',
+            BANK_TRANSFER: 'todayTransferTotal',
+            USSD: 'todayUssdTotal'
+        }[saleData.payment_method_code];
+        const paymentTotal = document.getElementById(totalTarget);
+        if (paymentTotal) {
+            const prior = Number(paymentTotal.textContent.replace(/[^\d.-]/g, '')) || 0;
+            paymentTotal.textContent = (prior + amount).toFixed(2);
+        }
+    }
+
     async function processCheckout() {
         const loadingOverlay = document.getElementById('loadingOverlay');
         clearCartActionError();
@@ -1775,6 +2038,7 @@
                 throw new Error(data.error || `Checkout failed (HTTP ${response.status}).`);
             }
 
+            updateTodayAudit(data);
             renderCart(data.cart_contents);
             ['patientInfoInput', 'transactionNotesInput', 'cashTenderInput'].forEach(id => {
                 const el = document.getElementById(id);

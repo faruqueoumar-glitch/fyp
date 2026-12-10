@@ -4,7 +4,7 @@ import json
 import secrets
 import os
 from functools import wraps
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from django.conf import settings
 from django.contrib import messages
@@ -14,8 +14,8 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.db import transaction
-from django.db.models import Q, Sum, F, Count
-from django.http import HttpResponse, JsonResponse
+from django.db.models import Q, Sum, F, Count, Min
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
@@ -1501,7 +1501,7 @@ def fefo_dispense_view(request):
     ensure_master_defaults()
     buyer_type = _normalize_buyer_type(request.session.get('buyer_type')) or 'RETAIL'
     request.session['buyer_type'] = buyer_type
-    today = timezone.now().date()
+    today = timezone.localdate()
     
     medications = Medication.objects.all().select_related('section', 'supplier').prefetch_related('batches').order_by('name')
     
@@ -1517,7 +1517,16 @@ def fefo_dispense_view(request):
             'expiry_date': b.expiry_date.strftime('%Y-%m-%d'),
             'days_to_expiry': b.days_to_expiry,
         } for b in active_batches]
-        
+        fefo_batch = active_batches.first()
+        med.fefo_batch = fefo_batch
+        tier_prices = {}
+        for tier in ('UNIT', 'SACHET', 'CARTON'):
+            _, _, _, retail_price, _ = _resolve_tier_pricing(med, tier, 'RETAIL')
+            _, _, _, wholesale_price, _ = _resolve_tier_pricing(med, tier, 'WHOLESALE')
+            tier_prices[tier.lower()] = {
+                'retail': str(retail_price),
+                'wholesale': str(wholesale_price),
+            }
         catalog[str(med.id)] = {
             'id': med.id,
             'uuid': str(med.uuid),
@@ -1536,17 +1545,45 @@ def fefo_dispense_view(request):
             'wholesale_sachet_price_naira': str(med.wholesale_sachet_price_naira),
             'wholesale_carton_price_naira': str(med.wholesale_carton_price_naira),
             'wholesale_discount_percent': str(med.wholesale_discount_percent),
+            'tier_prices': tier_prices,
+            'fefo_batch_code': fefo_batch.batch_number if fefo_batch else '',
+            'fefo_expiry': fefo_batch.expiry_date.strftime('%Y-%m-%d') if fefo_batch else '',
             'non_expired_stock': med.non_expired_stock,
             'reorder_point': med.reorder_point,
             'min_level': med.min_level,
             'batches': batches_list,
         }
         
-    today_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    today_sales_qs = SalesTransaction.objects.filter(created_at__gte=today_start)
+    today_sales_qs = SalesTransaction.objects.filter(created_at__date=timezone.localdate())
+    pharmacy = getattr(request, 'pharmacy', None) or getattr(request.user, 'pharmacy', None)
+    if pharmacy:
+        today_sales_qs = today_sales_qs.filter(pharmacy=pharmacy)
     today_sales_total = today_sales_qs.aggregate(Sum('total_amount_naira'))['total_amount_naira__sum'] or 0.00
     today_tx_count = today_sales_qs.count()
-    today_units_total = SalesTransactionItem.objects.filter(sales_transaction__created_at__gte=today_start).aggregate(Sum('quantity_sold'))['quantity_sold__sum'] or 0
+    today_items_qs = SalesTransactionItem.objects.filter(sales_transaction__in=today_sales_qs).select_related(
+        'sales_transaction', 'medication', 'sales_transaction__pharmacist'
+    ).order_by('-sales_transaction__created_at', 'medication__name')
+    today_units_total = today_items_qs.aggregate(Sum('quantity_sold'))['quantity_sold__sum'] or 0
+    payment_totals = {
+        'today_cash_total': today_sales_qs.filter(payment_method='CASH').aggregate(total=Sum('total_amount_naira'))['total'] or Decimal('0.00'),
+        'today_pos_total': today_sales_qs.filter(payment_method='POS_CARD').aggregate(total=Sum('total_amount_naira'))['total'] or Decimal('0.00'),
+        'today_transfer_total': today_sales_qs.filter(payment_method='BANK_TRANSFER').aggregate(total=Sum('total_amount_naira'))['total'] or Decimal('0.00'),
+        'today_ussd_total': today_sales_qs.filter(payment_method='USSD').aggregate(total=Sum('total_amount_naira'))['total'] or Decimal('0.00'),
+    }
+    today_line_items = [{
+        'created_at': timezone.localtime(item.sales_transaction.created_at),
+        'transaction_ref': item.sales_transaction.transaction_ref,
+        'medication_name': item.medication.name if item.medication else 'Deleted Item',
+        'sku': item.medication.sku if item.medication else 'N/A',
+        'pack_quantity': item.pack_quantity,
+        'pack_tier': item.get_pack_tier_display(),
+        'quantity_sold': item.quantity_sold,
+        'unit': item.medication.unit if item.medication else 'Units',
+        'payment_method': item.sales_transaction.get_payment_method_display(),
+        'payment_code': item.sales_transaction.payment_method,
+        'buyer_type': item.sales_transaction.buyer_type,
+        'subtotal_naira': item.subtotal_naira,
+    } for item in today_items_qs]
     
     recent_sales = SalesTransaction.objects.all().prefetch_related('items__medication', 'pharmacist').order_by('-created_at')[:15]
     initial_cart_response = cart_get_contents(request)
@@ -1559,6 +1596,8 @@ def fefo_dispense_view(request):
         'today_sales_total': float(today_sales_total),
         'today_tx_count': today_tx_count,
         'today_units_total': today_units_total,
+        **payment_totals,
+        'today_line_items': today_line_items,
         'recent_sales': recent_sales,
         'payment_methods': SalesTransaction.PAYMENT_METHODS,
         'selected_med_id': request.GET.get('medication', ''),
@@ -1574,6 +1613,18 @@ def _normalize_buyer_type(value):
     if normalized in ('WHOLESALE', 'RESELLER'):
         return 'WHOLESALE'
     return None
+
+
+def _normalize_payment_method(value):
+    normalized = str(value or 'CASH').strip().upper().replace(' ', '_')
+    aliases = {
+        'POS': 'POS_CARD',
+        'CARD': 'POS_CARD',
+        'TRANSFER': 'BANK_TRANSFER',
+        'BANK': 'BANK_TRANSFER',
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in dict(SalesTransaction.PAYMENT_METHODS) else None
 
 
 def _money(value):
@@ -1824,7 +1875,7 @@ def cart_set_buyer_type(request):
     if request.method != 'POST':
         return JsonResponse({'error': 'Invalid request method'}, status=400)
     try:
-        data = json.loads(request.body)
+        data = _dispense_request_data(request)
         buyer_type = _normalize_buyer_type(data.get('buyer_type'))
         if buyer_type is None:
             return JsonResponse({'error': 'Buyer type must be RETAIL or WHOLESALE.'}, status=400)
@@ -1833,12 +1884,16 @@ def cart_set_buyer_type(request):
         request.session['buyer_type'] = buyer_type
         request.session['cart'] = cart
         request.session.modified = True
-        return JsonResponse({
+        summary = _build_cart_summary(request)
+        summary.update({
             'success': True,
             'buyer_type': buyer_type,
             'cart_count': sum(int(item.get('base_units', 0)) for item in cart.values()),
             'unique_items': len(cart),
         })
+        return JsonResponse(summary)
+    except ValueError as e:
+        return JsonResponse({'success': False, 'error': str(e)}, status=400)
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=400)
 
@@ -2057,10 +2112,18 @@ def cart_remove_item(request):
 @require_permission('dispense_stock')
 def cart_get_contents(request):
     """Return tenant-scoped cart details with Decimal retail and discounted totals."""
+    summary = _build_cart_summary(request)
+    if 'error' in summary:
+        return JsonResponse(summary, status=404)
+    return JsonResponse(summary)
+
+
+def _build_cart_summary(request):
+    """Build the current cart's repriced item details and totals."""
     buyer_type = _normalize_buyer_type(request.session.get('buyer_type')) or 'RETAIL'
     cart = request.session.get('cart', {})
     if not cart:
-        return JsonResponse({
+        return {
             'items': [],
             'total_units': 0,
             'total_naira': '0.00',
@@ -2068,7 +2131,9 @@ def cart_get_contents(request):
             'discount_saved_naira': '0.00',
             'item_count': 0,
             'buyer_type': buyer_type,
-        })
+            'has_restricted': False,
+            'has_controlled': False,
+        }
 
     items = []
     total_naira = Decimal('0.00')
@@ -2081,7 +2146,7 @@ def cart_get_contents(request):
         pack_qty = int(item.get('pack_quantity', item.get('quantity', 1)))
         med = Medication.objects.filter(id=item['medication_id']).first()
         if med is None:
-            return JsonResponse({'error': 'A medication in this cart is no longer available.'}, status=404)
+            return {'error': 'A medication in this cart is no longer available.'}
         _reprice_cart_item(med, item, buyer_type)
         pack_tier = item['pack_tier']
         multiplier = int(item['multiplier'])
@@ -2129,7 +2194,7 @@ def cart_get_contents(request):
     request.session.modified = True
     has_restricted = any(it['is_restricted'] for it in items)
     has_controlled = any(it['drug_schedule'] == 'CONTROLLED' for it in items)
-    return JsonResponse({
+    return {
         'items': items,
         'total_units': total_units,
         'total_naira': f'{total_naira:.2f}',
@@ -2139,7 +2204,7 @@ def cart_get_contents(request):
         'buyer_type': buyer_type,
         'has_restricted': has_restricted,
         'has_controlled': has_controlled,
-    })
+    }
 
 
 @require_permission('dispense_stock')
@@ -2200,9 +2265,15 @@ def checkout_and_dispense(request):
         prescriber_name = text_value('prescriber_name')
         prescriber_reg_no = text_value('prescriber_reg_no')
         health_facility = text_value('health_facility')
-        payment_method = text_value('payment_method', 'CASH') or 'CASH'
-        if payment_method == 'POS':
-            payment_method = 'POS_CARD'
+        payment_method = _normalize_payment_method(
+            text_value('payment_method', 'CASH') or 'CASH'
+        )
+        if payment_method is None:
+            return _respond_dispense_action(
+                request,
+                {'success': False, 'error': 'Select a valid payment method.'},
+                status=400,
+            )
         buyer_type = _normalize_buyer_type(
             text_value('buyer_type') or request.session.get('buyer_type') or 'RETAIL'
         )
@@ -2333,6 +2404,8 @@ def checkout_and_dispense(request):
                     'name': medication.name,
                     'sku': medication.sku,
                     'unit': medication.unit,
+                    'pack_tier': tier,
+                    'pack_quantity': pack_quantity,
                     'quantity': quantity_to_dispense,
                     'unit_price': str(unit_price),
                     'retail_price': str(retail_pack_price),
@@ -2426,6 +2499,8 @@ def checkout_and_dispense(request):
                 'notes': sales_tx.notes,
                 'pharmacist': dispenser_name,
                 'created_at': local_created_at.strftime('%b %d, %Y • %I:%M %p'),
+                'created_at_iso': local_created_at.isoformat(),
+                'payment_method_code': sales_tx.payment_method,
                 'branch': {
                     'shop_name': pharmacy_obj.shop_name if pharmacy_obj else 'PharmaAudit OS',
                     'branch_code': pharmacy_obj.branch_code if pharmacy_obj else '',
@@ -2446,7 +2521,13 @@ def checkout_and_dispense(request):
             }
 
         checkout_payload['cart_contents'] = _dispense_cart_payload(request)
-        return _respond_dispense_action(request, checkout_payload)
+        if _dispense_wants_json(request):
+            return JsonResponse(checkout_payload)
+        messages.success(request, checkout_payload['message'])
+        return redirect(
+            'sales_receipt',
+            transaction_ref=checkout_payload['transaction_ref'],
+        )
 
     except ValueError as e:
         return _respond_dispense_action(
@@ -2513,43 +2594,63 @@ def sales_receipt_view(request, transaction_ref):
 
 @login_required
 def sales_history_view(request):
-    """Searchable Sales & Dispensing History Ledger with payment reconciliation and receipt reprint."""
-    import csv
-    from datetime import timedelta
-    from decimal import Decimal
-    from django.core.paginator import Paginator
-    from django.db.models import Q, Sum, Count
-    from django.http import HttpResponse
-
+    """Searchable, itemized sales audit sheet and receipt summary."""
     pharmacy = getattr(request, 'pharmacy', None) or getattr(request.user, 'pharmacy', None)
     qs = SalesTransaction.objects.select_related('pharmacist').prefetch_related('items__medication').order_by('-created_at')
     if pharmacy:
         qs = qs.filter(pharmacy=pharmacy)
 
     q = (request.GET.get('q') or '').strip()
-    payment_method = (request.GET.get('payment_method') or '').strip()
-    period = (request.GET.get('period') or '').strip()
+    payment_method = (request.GET.get('payment_method') or '').strip().upper()
+    if payment_method:
+        payment_method = _normalize_payment_method(payment_method)
+        if payment_method is None:
+            return HttpResponseBadRequest('Invalid payment method filter.')
+    buyer_type = (request.GET.get('buyer_type') or '').strip().upper()
+    if buyer_type:
+        buyer_type = _normalize_buyer_type(buyer_type)
+        if buyer_type is None:
+            return HttpResponseBadRequest('Invalid buyer type filter.')
     date_from = (request.GET.get('date_from') or '').strip()
     date_to = (request.GET.get('date_to') or '').strip()
+    period = (request.GET.get('period') or ('all' if date_from or date_to else 'today')).strip().lower()
+    sort = (request.GET.get('sort') or 'newest').strip().lower()
+    view_mode = (request.GET.get('view') or 'sheet').strip().lower()
+    if view_mode not in ('sheet', 'receipts'):
+        view_mode = 'sheet'
+    if sort not in ('newest', 'payment_mode', 'medication', 'highest'):
+        sort = 'newest'
 
     today = timezone.localdate()
-    if period == 'today':
-        qs = qs.filter(created_at__date=today)
-    elif period == '7d':
-        qs = qs.filter(created_at__date__gte=today - timedelta(days=6))
-    elif period == '30d':
-        qs = qs.filter(created_at__date__gte=today - timedelta(days=29))
+    period_days = {
+        'today': 0, 'week': 6, '7d': 6, 'month': 29, '30d': 29,
+        '6m': 182, 'annual': 364,
+    }
+    if period not in period_days and period != 'all':
+        return HttpResponseBadRequest('Invalid audit period.')
+    if period in period_days and not (date_from or date_to):
+        qs = qs.filter(created_at__date__gte=today - timedelta(days=period_days[period]))
 
-    if date_from:
-        qs = qs.filter(created_at__date__gte=date_from)
-    if date_to:
-        qs = qs.filter(created_at__date__lte=date_to)
+    try:
+        parsed_date_from = date.fromisoformat(date_from) if date_from else None
+        parsed_date_to = date.fromisoformat(date_to) if date_to else None
+    except ValueError:
+        return HttpResponseBadRequest('Dates must use YYYY-MM-DD format.')
+    if parsed_date_from and parsed_date_to and parsed_date_from > parsed_date_to:
+        return HttpResponseBadRequest('The start date must not be after the end date.')
+    if parsed_date_from:
+        qs = qs.filter(created_at__date__gte=parsed_date_from)
+    if parsed_date_to:
+        qs = qs.filter(created_at__date__lte=parsed_date_to)
     if payment_method:
         qs = qs.filter(payment_method=payment_method)
+    if buyer_type:
+        qs = qs.filter(buyer_type=buyer_type)
     if q:
         qs = qs.filter(
             Q(transaction_ref__icontains=q)
             | Q(patient_info__icontains=q)
+            | Q(patient_id_or_phone__icontains=q)
             | Q(notes__icontains=q)
             | Q(pharmacist__first_name__icontains=q)
             | Q(pharmacist__last_name__icontains=q)
@@ -2563,53 +2664,154 @@ def sales_history_view(request):
         total_count=Count('id', distinct=True),
         cash_total=Sum('total_amount_naira', filter=Q(payment_method='CASH')),
         pos_total=Sum('total_amount_naira', filter=Q(payment_method='POS_CARD')),
-        transfer_total=Sum('total_amount_naira', filter=Q(payment_method='TRANSFER')),
-        insurance_total=Sum('total_amount_naira', filter=Q(payment_method='INSURANCE')),
+        transfer_total=Sum('total_amount_naira', filter=Q(payment_method='BANK_TRANSFER')),
+        ussd_total=Sum('total_amount_naira', filter=Q(payment_method='USSD')),
+        retail_total=Sum('total_amount_naira', filter=Q(buyer_type='RETAIL')),
+        wholesale_total=Sum('total_amount_naira', filter=Q(buyer_type='WHOLESALE')),
     )
 
-    if request.GET.get('export') == 'csv':
-        response = HttpResponse(content_type='text/csv')
-        response['Content-Disposition'] = f'attachment; filename="sales_ledger_{today.isoformat()}.csv"'
-        writer = csv.writer(response)
-        writer.writerow(['Transaction Ref', 'Date & Time', 'Patient / Rx Ref', 'Payment Method', 'Items Dispensed', 'Total Amount (NGN)', 'Dispensing Pharmacist', 'Notes'])
-        for tx in qs:
-            dispenser = ((tx.pharmacist.get_full_name() or '').strip() or tx.pharmacist.email) if tx.pharmacist else 'System'
-            items_str = '; '.join(
-                f"{it.medication.name if it.medication else 'Item'} x{it.quantity_sold}"
-                for it in tx.items.all()
-            )
-            writer.writerow([
-                tx.transaction_ref,
-                timezone.localtime(tx.created_at).strftime('%Y-%m-%d %H:%M'),
-                tx.patient_info or 'Walk-in Patient',
-                tx.get_payment_method_display(),
-                items_str,
-                f"{tx.total_amount_naira:.2f}",
-                dispenser,
-                tx.notes or '',
-            ])
-        return response
+    if sort == 'payment_mode':
+        qs = qs.order_by('payment_method', '-created_at')
+    elif sort == 'medication':
+        qs = qs.annotate(first_medication=Min('items__medication__name')).order_by(
+            'first_medication', '-created_at'
+        )
+    elif sort == 'highest':
+        qs = qs.order_by('-total_amount_naira', '-created_at')
+    else:
+        qs = qs.order_by('-created_at')
 
-    paginator = Paginator(qs, 20)
-    page_obj = paginator.get_page(request.GET.get('page'))
-
-    return render(request, 'inventory/sales_history.html', {
-        'pharmacy': pharmacy,
-        'page_obj': page_obj,
-        'transactions': page_obj.object_list,
+    sheet_items = SalesTransactionItem.objects.filter(
+        sales_transaction__in=qs
+    ).select_related('sales_transaction', 'sales_transaction__pharmacist', 'medication')
+    if q:
+        sheet_items = sheet_items.filter(
+            Q(medication__name__icontains=q)
+            | Q(medication__sku__icontains=q)
+            | Q(sales_transaction__transaction_ref__icontains=q)
+            | Q(sales_transaction__patient_info__icontains=q)
+            | Q(sales_transaction__patient_id_or_phone__icontains=q)
+            | Q(sales_transaction__notes__icontains=q)
+            | Q(sales_transaction__pharmacist__first_name__icontains=q)
+            | Q(sales_transaction__pharmacist__last_name__icontains=q)
+            | Q(sales_transaction__pharmacist__email__icontains=q)
+        )
+    if sort == 'payment_mode':
+        sheet_items = sheet_items.order_by(
+            'sales_transaction__payment_method', '-sales_transaction__created_at', 'medication__name'
+        )
+    elif sort == 'medication':
+        sheet_items = sheet_items.order_by('medication__name', '-sales_transaction__created_at')
+    elif sort == 'highest':
+        sheet_items = sheet_items.order_by('-subtotal_naira', '-sales_transaction__created_at')
+    else:
+        sheet_items = sheet_items.order_by('-sales_transaction__created_at', 'medication__name')
+    units_total = sheet_items.aggregate(total=Sum('quantity_sold'))['total'] or 0
+    totals = {
         'total_revenue': agg['total_revenue'] or Decimal('0.00'),
         'total_count': agg['total_count'] or 0,
+        'total_units_sold': units_total,
         'cash_total': agg['cash_total'] or Decimal('0.00'),
         'pos_total': agg['pos_total'] or Decimal('0.00'),
         'transfer_total': agg['transfer_total'] or Decimal('0.00'),
-        'insurance_total': agg['insurance_total'] or Decimal('0.00'),
+        'ussd_total': agg['ussd_total'] or Decimal('0.00'),
+        'retail_total': agg['retail_total'] or Decimal('0.00'),
+        'wholesale_total': agg['wholesale_total'] or Decimal('0.00'),
+    }
+
+    if request.GET.get('export') in ('csv', 'sheet_csv'):
+        export_type = request.GET.get('export')
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response.write('\ufeff')
+        response['Content-Disposition'] = f'attachment; filename="sales_audit_{today.isoformat()}.csv"'
+        writer = csv.writer(response)
+        if export_type == 'sheet_csv':
+            writer.writerow([
+                'Date & Time', 'Receipt Ref', 'Stock Name', 'SKU', 'Tier',
+                'Pack Quantity', 'Base Units', 'Payment Method', 'Buyer Type',
+                'Pharmacist', 'Line Total (NGN)',
+            ])
+            for item in sheet_items:
+                sales_tx = item.sales_transaction
+                pharmacist = sales_tx.pharmacist
+                dispenser = (
+                    (pharmacist.get_full_name() or '').strip() or pharmacist.email
+                    if pharmacist else 'System'
+                )
+                writer.writerow([
+                    timezone.localtime(sales_tx.created_at).strftime('%Y-%m-%d %H:%M'),
+                    sales_tx.transaction_ref,
+                    item.medication.name if item.medication else 'Deleted Item',
+                    item.medication.sku if item.medication else 'N/A',
+                    item.get_pack_tier_display(),
+                    item.pack_quantity,
+                    item.quantity_sold,
+                    sales_tx.get_payment_method_display(),
+                    sales_tx.get_buyer_type_display(),
+                    dispenser,
+                    f'{item.subtotal_naira:.2f}',
+                ])
+        else:
+            writer.writerow([
+                'Transaction Ref', 'Date & Time', 'Patient / Rx Ref',
+                'Payment Method', 'Buyer Type', 'Items Dispensed',
+                'Total Amount (NGN)', 'Dispensing Pharmacist', 'Notes',
+            ])
+            for sales_tx in qs:
+                pharmacist = sales_tx.pharmacist
+                dispenser = (
+                    (pharmacist.get_full_name() or '').strip() or pharmacist.email
+                    if pharmacist else 'System'
+                )
+                items_str = '; '.join(
+                    f"{item.medication.name if item.medication else 'Item'} x{item.quantity_sold}"
+                    for item in sales_tx.items.all()
+                )
+                writer.writerow([
+                    sales_tx.transaction_ref,
+                    timezone.localtime(sales_tx.created_at).strftime('%Y-%m-%d %H:%M'),
+                    sales_tx.patient_info or 'Walk-in Patient',
+                    sales_tx.get_payment_method_display(),
+                    sales_tx.get_buyer_type_display(),
+                    items_str,
+                    f'{sales_tx.total_amount_naira:.2f}',
+                    dispenser,
+                    sales_tx.notes or '',
+                ])
+        writer.writerow([])
+        writer.writerow(['Payment-Mode Reconciliation'])
+        writer.writerow(['Total Revenue (NGN)', f"{totals['total_revenue']:.2f}"])
+        writer.writerow(['Receipts', totals['total_count']])
+        writer.writerow(['Units Sold', totals['total_units_sold']])
+        writer.writerow(['Cash (NGN)', f"{totals['cash_total']:.2f}"])
+        writer.writerow(['POS / Card (NGN)', f"{totals['pos_total']:.2f}"])
+        writer.writerow(['Bank Transfer (NGN)', f"{totals['transfer_total']:.2f}"])
+        writer.writerow(['USSD (NGN)', f"{totals['ussd_total']:.2f}"])
+        writer.writerow(['Retail (NGN)', f"{totals['retail_total']:.2f}"])
+        writer.writerow(['Wholesale (NGN)', f"{totals['wholesale_total']:.2f}"])
+        return response
+
+    period_labels = {
+        'today': 'Today', 'week': 'Last 7 Days', '7d': 'Last 7 Days',
+        'month': 'Last 30 Days', '30d': 'Last 30 Days', '6m': 'Last 6 Months',
+        'annual': 'Last 12 Months', 'all': 'All Time',
+    }
+    return render(request, 'inventory/sales_history.html', {
+        'pharmacy': pharmacy,
+        'transactions': qs,
+        'sheet_items': sheet_items,
+        'view_mode': view_mode,
+        'period_label': 'Custom Range' if date_from or date_to else period_labels.get(period, 'All Time'),
+        **totals,
         'payment_choices': SalesTransaction.PAYMENT_METHODS,
         'filters': {
             'q': q,
-            'payment_method': payment_method,
-            'period': period,
+            'payment_method': payment_method or '',
+            'buyer_type': buyer_type or '',
+            'period': period or 'all',
             'date_from': date_from,
             'date_to': date_to,
+            'sort': sort,
         },
     })
 

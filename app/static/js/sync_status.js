@@ -194,6 +194,25 @@
         }
       }
 
+      const bridgeResponse = await fetch("/api/sync/cloud-bridge/", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-Pharmacy-ID": String(pharmacyId),
+        },
+        body: JSON.stringify({
+          cloud_url: syncButton?.dataset.cloudUrl || "",
+          device_id: syncButton?.dataset.deviceId || "device-local",
+          pharmacy_id: Number(pharmacyId),
+        }),
+      });
+      if (bridgeResponse.status === 503) {
+        nativeOffline = true;
+      }
+
       const response = await fetch(
         `/api/sync/pull/?pharmacy_id=${encodeURIComponent(pharmacyId)}`,
         {
