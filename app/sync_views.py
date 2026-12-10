@@ -1246,9 +1246,10 @@ def _cloud_http_json(url, method="GET", payload=None, bearer_token="", timeout=1
 @method_decorator(csrf_exempt, name="dispatch")
 class CloudBridgeSyncView(JsonSyncView):
     """POST /api/sync/cloud-bridge/
-    Bridges local SQLite with PythonAnywhere when CLOUD_SYNC_URL is configured:
-    1. Pushes local Pharmacy profile, branch CustomUser accounts, and pending records UP.
-    2. Pulls cloud Pharmacy profile, branch CustomUser accounts, and records DOWN.
+    Bridges local SQLite with PythonAnywhere:
+    1. Auto-registers offline-created Pharmacy & Users on PythonAnywhere if no token exists yet.
+    2. Pushes local Pharmacy, Users, Medications, Batches, and SalesTransactions UP.
+    3. Pulls cloud Pharmacy, Users, Medications, Batches, and SalesTransactions DOWN.
     """
 
     def post(self, request, *args, **kwargs):
@@ -1272,22 +1273,18 @@ class CloudBridgeSyncView(JsonSyncView):
             return JsonResponse({"error": "No pharmacy context"}, status=400)
 
         device_id = str(payload.get("device_id") or "local-bridge").strip()
+        local_pharmacy = Pharmacy.objects.get(pk=pharmacy_id)
+        saved_token, saved_cloud_pid = _load_saved_cloud_token(local_pharmacy)
+
         bearer_token = (
-        if not token and getattr(request.user, "pharmacy", None):
-            token, _ = _load_saved_cloud_token(request.user.pharmacy)
-        if not token and getattr(request.user, "pharmacy", None) and cloud_url:
-            try:
-                token = bootstrap_offline_account_to_cloud(request.user.pharmacy, cloud_url)
-            except Exception:
-                pass
             str(payload.get("cloud_token") or "").strip()
+            or saved_token
             or getattr(settings, "CLOUD_SYNC_TOKEN", "")
             or os.getenv("CLOUD_SYNC_TOKEN", "")
         ).strip()
-        cloud_pharmacy_id = int(payload.get("cloud_pharmacy_id") or pharmacy_id)
+        cloud_pharmacy_id = int(payload.get("cloud_pharmacy_id") or saved_cloud_pid or pharmacy_id)
 
         try:
-            # Optional credential login against PythonAnywhere to obtain capability_token
             cloud_email = str(payload.get("cloud_email") or "").strip()
             cloud_password = str(payload.get("cloud_password") or "")
             if not bearer_token and cloud_email and cloud_password:
@@ -1299,6 +1296,13 @@ class CloudBridgeSyncView(JsonSyncView):
                 bearer_token = str(auth_data.get("capability_token") or "")
                 if auth_data.get("pharmacy_id"):
                     cloud_pharmacy_id = int(auth_data["pharmacy_id"])
+                if bearer_token:
+                    _save_cloud_token(local_pharmacy, bearer_token, cloud_pharmacy_id)
+
+            if not bearer_token:
+                bearer_token, boot_pid = bootstrap_offline_account_to_cloud(local_pharmacy, cloud_url)
+                if boot_pid:
+                    cloud_pharmacy_id = int(boot_pid)
 
             with pharmacy_context(pharmacy_id):
                 local_pharmacy = Pharmacy.objects.get(pk=pharmacy_id)
@@ -1314,6 +1318,20 @@ class CloudBridgeSyncView(JsonSyncView):
                     {k: _serialize_val(v) for k, v in row.items()}
                     for row in Medication.objects.filter(pharmacy_id=pharmacy_id).values(*med_fields)
                 ]
+                batch_fields = ["uuid", "medication__uuid"] + [
+                    f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP
+                ]
+                local_batches = []
+                for row in MedicationBatch.objects.filter(pharmacy_id=pharmacy_id).select_related("medication").values(*batch_fields):
+                    item = {k: _serialize_val(v) for k, v in row.items() if k != "medication__uuid"}
+                    item["medication_uuid"] = str(row["medication__uuid"]) if row.get("medication__uuid") else None
+                    local_batches.append(item)
+
+                tx_fields = ["uuid"] + [f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP]
+                local_txs = [
+                    {k: _serialize_val(v) for k, v in row.items()}
+                    for row in SalesTransaction.objects.filter(pharmacy_id=pharmacy_id).values(*tx_fields)
+                ]
 
             push_body = {
                 "device_id": device_id,
@@ -1322,6 +1340,8 @@ class CloudBridgeSyncView(JsonSyncView):
                 "users": local_users,
                 "tables": {
                     "medication": local_meds,
+                    "medicationbatch": local_batches,
+                    "salestransaction": local_txs,
                 },
             }
             _, push_res = _cloud_http_json(
@@ -1338,24 +1358,21 @@ class CloudBridgeSyncView(JsonSyncView):
             )
 
             pulled_users = 0
+            records = pull_res.get("records") or {}
             with pharmacy_context(pharmacy_id), db_transaction.atomic():
                 if isinstance(pull_res.get("pharmacy"), dict):
                     _upsert_pharmacy(pharmacy_id, pull_res["pharmacy"])
-                for u_rec in pull_res.get("users") or []:
+                for u_rec in (pull_res.get("users") or records.get("users") or []):
                     if _upsert_branch_user(u_rec, pharmacy_id, device_id):
                         pulled_users += 1
-                sync_helper = SyncPushView()
-                records = pull_res.get("records") or {}
-                for med_rec in records.get("medication") or []:
-                    sync_helper._sync_medication(med_rec, pharmacy_id, device_id, [])
-                for batch_rec in records.get("medicationbatch") or []:
-                    sync_helper._sync_medication_batch(batch_rec, pharmacy_id, device_id, [])
+                _apply_cloud_records_to_local(pharmacy_id, records, device_id)
 
             return JsonResponse({
                 "status": "ok",
                 "cloud_url": cloud_url,
                 "users_pushed": push_res.get("users_synced", len(local_users)),
                 "users_pulled": pulled_users,
+                "sales_pushed": len(local_txs),
                 "server_timestamp": timezone.now().isoformat(),
             })
         except urllib.error.HTTPError as exc:
@@ -1385,7 +1402,11 @@ def _save_cloud_token(pharmacy, token, cloud_pid=None):
     except Exception:
         store = {}
     key = (pharmacy.branch_code or pharmacy.email or str(pharmacy.id)).strip().lower()
-    store[key] = {"capability_token": token, "cloud_pharmacy_id": cloud_pid}
+    existing = store.get(key) or {}
+    store[key] = {
+        "capability_token": token,
+        "cloud_pharmacy_id": cloud_pid if cloud_pid is not None else existing.get("cloud_pharmacy_id"),
+    }
     p.write_text(json.dumps(store, indent=2), encoding="utf-8")
 
 
@@ -1405,67 +1426,69 @@ def _load_saved_cloud_token(pharmacy):
 
 
 def bootstrap_offline_account_to_cloud(pharmacy, cloud_url):
-    """Pushes a locally created pharmacy + user accounts to cloud and returns capability_token."""
+    """Registers an offline-created Pharmacy + Users on PythonAnywhere and returns (token, cloud_pharmacy_id)."""
     if not pharmacy or not cloud_url:
-        return ""
-    users_payload = []
-    for u in CustomUser._base_manager.filter(pharmacy_id=pharmacy.id):
-        users_payload.append({
-            "uuid": str(getattr(u, "uuid", "") or ""),
-            "email": u.email,
-            "first_name": u.first_name,
-            "last_name": u.last_name,
-            "role": getattr(u, "role", "PHARMACIST"),
-            "password_hash": u.password,
-            "is_active": u.is_active,
-        })
+        return "", None
+    users_payload = [
+        _serialize_user(u)
+        for u in CustomUser._base_manager.filter(pharmacy_id=pharmacy.id, is_superuser=False)
+    ]
     payload = {
-        "pharmacy": {
-            "uuid": str(getattr(pharmacy, "uuid", "") or ""),
-            "shop_name": pharmacy.shop_name,
-            "email": pharmacy.email,
-            "branch_code": pharmacy.branch_code,
-            "phone": getattr(pharmacy, "phone", "") or "",
-            "address": getattr(pharmacy, "address", "") or "",
-        },
+        "pharmacy": _serialize_pharmacy(pharmacy),
         "users": users_payload,
     }
-    req = urllib.request.Request(
+    _, resp = _cloud_http_json(
         f"{cloud_url.rstrip('/')}/api/sync/bootstrap-branch/",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
+        payload=payload,
     )
-    resp = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
-    token = resp.get("capability_token", "")
+    token = str(resp.get("capability_token") or "")
+    cloud_pid = resp.get("pharmacy_id")
     if token:
-        _save_cloud_token(pharmacy, token, resp.get("pharmacy_id"))
-    return token
+        _save_cloud_token(pharmacy, token, cloud_pid)
+    return token, cloud_pid
+
+
+def _apply_cloud_records_to_local(pharmacy_id, records, device_id="cloud-pull"):
+    helper = SyncPushView()
+    with pharmacy_context(pharmacy_id):
+        for m in records.get("medication") or []:
+            if m.get("uuid"):
+                Medication._base_manager.filter(uuid=m["uuid"]).exclude(pharmacy_id=pharmacy_id).update(pharmacy_id=pharmacy_id)
+            helper._sync_medication(m, pharmacy_id, device_id, [])
+        for b in records.get("medicationbatch") or []:
+            if b.get("uuid"):
+                MedicationBatch._base_manager.filter(uuid=b["uuid"]).exclude(pharmacy_id=pharmacy_id).update(pharmacy_id=pharmacy_id)
+            helper._sync_medication_batch(b, pharmacy_id, device_id, [])
+        for tx in records.get("salestransaction") or []:
+            if tx.get("uuid"):
+                SalesTransaction._base_manager.filter(uuid=tx["uuid"]).exclude(pharmacy_id=pharmacy_id).update(pharmacy_id=pharmacy_id)
+            helper._sync_sales_transaction(tx, pharmacy_id, device_id, [])
 
 
 def pull_cloud_account_to_local(cloud_url, email, password):
-    """Logs into cloud using credentials created online and pulls pharmacy, users, and stock into local SQLite."""
+    """Authenticates against PythonAnywhere and pulls Pharmacy, Users (with password hash), Stock, and Sales into local SQLite."""
     if not cloud_url or not email or not password:
         return None
-    req = urllib.request.Request(
+    _, auth = _cloud_http_json(
         f"{cloud_url.rstrip('/')}/api/auth/offline-login-sync/",
-        data=json.dumps({"email": email, "password": password}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
+        payload={"email": email, "password": password},
     )
-    auth = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
-    token = auth.get("capability_token", "")
+    token = str(auth.get("capability_token") or "")
     cloud_pid = auth.get("pharmacy_id")
     user_data = auth.get("user") or {}
-    if not cloud_pid:
+    if not cloud_pid or not token:
         return None
 
-    pull_req = urllib.request.Request(
+    _, data = _cloud_http_json(
         f"{cloud_url.rstrip('/')}/api/sync/pull/?pharmacy_id={cloud_pid}",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+        bearer_token=token,
     )
-    data = json.loads(urllib.request.urlopen(pull_req, timeout=15).read().decode("utf-8"))
     p_info = data.get("pharmacy") or auth.get("pharmacy") or {}
+    records = data.get("records") or {}
+    users_list = data.get("users") or records.get("users") or ([user_data] if user_data else [])
 
     pharmacy = None
     if p_info.get("branch_code"):
@@ -1480,23 +1503,17 @@ def pull_cloud_account_to_local(cloud_url, email, password):
         )
 
     _upsert_pharmacy(pharmacy.id, p_info)
-    for u in data.get("users") or [user_data]:
+    for u in users_list:
         _upsert_branch_user(u, pharmacy.id, "cloud-pull")
 
-    helper = SyncPushView()
-    with pharmacy_context(pharmacy.id):
-        for m in data.get("records", {}).get("medication", []):
-            helper._sync_medication(m, pharmacy.id, "cloud-pull", [])
-        for b in data.get("records", {}).get("medicationbatch", []):
-            helper._sync_medication_batch(b, pharmacy.id, "cloud-pull", [])
-
+    _apply_cloud_records_to_local(pharmacy.id, records, "cloud-pull")
     _save_cloud_token(pharmacy, token, cloud_pid)
     return CustomUser._base_manager.filter(email__iexact=email).first()
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BootstrapBranchSyncView(View):
-    """Cloud endpoint: creates a new offline-registered Pharmacy + Users in cloud DB and returns a sync token."""
+    """Cloud endpoint: creates or verifies an offline-registered Pharmacy + Users in cloud DB and returns a sync token."""
     def post(self, request):
         try:
             body = json.loads(request.body.decode("utf-8") or "{}")
@@ -1518,7 +1535,6 @@ class BootstrapBranchSyncView(View):
             pharmacy = Pharmacy.objects.filter(email__iexact=p_email).first()
 
         if pharmacy:
-            # Verify password hash matches an existing user of this branch before issuing a token
             matched_user = None
             for u_rec in users:
                 u_email = (u_rec.get("email") or "").strip()
@@ -1547,7 +1563,20 @@ class BootstrapBranchSyncView(View):
         if not user:
             return JsonResponse({"error": "No user provided for branch"}, status=400)
 
-        token = capability_token
+        issued_at = int(timezone.now().timestamp())
+        token = signing.dumps(
+            {
+                "version": 1,
+                "user_id": user.pk,
+                "pharmacy_id": pharmacy.id,
+                "role": user.role,
+                "is_admin": bool(user.is_admin),
+                "is_superuser": bool(user.is_superuser),
+                "issued_at": issued_at,
+                "expires_at": issued_at + 18 * 60 * 60,
+            },
+            salt=SYNC_CAPABILITY_SALT,
+        )
         return JsonResponse({
             "status": "ok",
             "pharmacy_id": pharmacy.id,

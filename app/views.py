@@ -474,6 +474,15 @@ def login_view(request):
         if candidate is not None and candidate.check_password(password):
             user = candidate
 
+        if user is None and "@" in identifier and "pythonanywhere.com" not in request.get_host().lower():
+            try:
+                _c_url = getattr(django_settings, "CLOUD_SYNC_URL", "https://pharmaauditos.pythonanywhere.com")
+                _pulled_user = pull_cloud_account_to_local(_c_url, identifier, password)
+                if _pulled_user is not None and _pulled_user.check_password(password):
+                    user = _pulled_user
+            except Exception:
+                pass
+
         if user is None:
             messages.error(request, 'Invalid email/PHA.OS/ ID or password.')
             return render(request, 'auth/login.html', {'form': form, 'identifier': request.POST.get('identifier', '')})
