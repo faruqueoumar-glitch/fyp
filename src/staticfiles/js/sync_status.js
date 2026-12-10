@@ -117,26 +117,40 @@
           document.querySelector("[name=csrfmiddlewaretoken]")?.value ||
           document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] ||
           "";
-        const res = await fetch("/api/sync/founder-bridge/", {
-          method: "POST",
-          credentials: "same-origin",
-          cache: "no-store",
-          headers: {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-CSRFToken": csrfToken,
-          },
-          body: JSON.stringify({
-            cloud_url: syncButton?.dataset.cloudUrl || "",
-            device_id: syncButton?.dataset.deviceId || "founder-console",
-          }),
-        });
+        const postFounderSync = async (founderPassword = "") => {
+          return fetch("/api/sync/founder-bridge/", {
+            method: "POST",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "X-CSRFToken": csrfToken,
+            },
+            body: JSON.stringify({
+              cloud_url: syncButton?.dataset.cloudUrl || "",
+              device_id: syncButton?.dataset.deviceId || "founder-console",
+              founder_password: founderPassword,
+            }),
+          });
+        };
+
+        let res = await postFounderSync("");
         if (res.status === 503) {
           cloudAvailable = false;
           setState("offline");
           return;
         }
-        const data = await res.json().catch(() => ({}));
+        let data = await res.json().catch(() => ({}));
+        if (res.status === 403 && data.needs_password && manualTrigger) {
+          const enteredPwd = global.prompt(
+            "Enter your PythonAnywhere Founder password once to link cloud sync:"
+          );
+          if (enteredPwd) {
+            res = await postFounderSync(enteredPwd);
+            data = await res.json().catch(() => ({}));
+          }
+        }
         if (!res.ok) {
           throw new Error(data.error || `Founder sync failed (${res.status})`);
         }

@@ -1681,11 +1681,19 @@ class FounderCloudBridgeSyncView(JsonSyncView):
         if not cloud_url:
             return JsonResponse({"status": "local_only", "message": "No CLOUD_SYNC_URL configured."})
 
-        local_bundles = [
-            _serialize_full_branch_bundle(p)
-            for p in Pharmacy._base_manager.all().order_by("id")
-        ]
-        founder_token = signing.dumps(
+        saved_founder_token = ""
+        try:
+            tp = _token_store_path()
+            if tp.exists():
+                store = json.loads(tp.read_text(encoding="utf-8"))
+                saved_founder_token = (store.get("__founder__") or {}).get("capability_token", "")
+        except Exception:
+            pass
+
+        founder_password = str(payload.get("founder_password") or "")
+        founder_token = (
+            "" if founder_password else saved_founder_token
+        ) or signing.dumps(
             {
                 "email": request.user.email,
                 "password_hash": request.user.password,
@@ -1693,14 +1701,20 @@ class FounderCloudBridgeSyncView(JsonSyncView):
             },
             salt=FOUNDER_SYNC_SALT,
         )
+
+        local_bundles = [
+            _serialize_full_branch_bundle(p)
+            for p in Pharmacy._base_manager.all().order_by("id")
+        ]
         req_body = {
             "founder_token": founder_token,
+            "founder_password": founder_password,
             "founder_user": {
                 "email": request.user.email,
                 "first_name": request.user.first_name,
                 "last_name": request.user.last_name,
                 "password_hash": request.user.password,
-                "pha_user_id": getattr(request.user, "pha_user_id", None),
+                "pha_user_id": getattr(request.user, "pha_user_id", None) or "",
             },
             "branches": local_bundles,
         }
@@ -1711,6 +1725,17 @@ class FounderCloudBridgeSyncView(JsonSyncView):
                 method="POST",
                 payload=req_body,
             )
+            new_cloud_token = str(cloud_res.get("founder_cloud_token") or "").strip()
+            if new_cloud_token:
+                try:
+                    tp = _token_store_path()
+                    tp.parent.mkdir(parents=True, exist_ok=True)
+                    store = json.loads(tp.read_text(encoding="utf-8")) if tp.exists() else {}
+                    store["__founder__"] = {"capability_token": new_cloud_token}
+                    tp.write_text(json.dumps(store, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
             cloud_bundles = cloud_res.get("branches") or []
             with db_transaction.atomic():
                 for b in cloud_bundles:
@@ -1724,9 +1749,18 @@ class FounderCloudBridgeSyncView(JsonSyncView):
             })
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore")
+            if exc.code == 403:
+                return JsonResponse(
+                    {
+                        "status": "auth_required",
+                        "needs_password": True,
+                        "error": "Enter your PythonAnywhere Founder password to link sync.",
+                    },
+                    status=403,
+                )
             return JsonResponse(
                 {"status": "cloud_error", "error": f"Cloud HTTP {exc.code}: {err_body[:200]}"},
-                status=exc.code if exc.code in (401, 403) else 502,
+                status=502,
             )
         except Exception as exc:
             return JsonResponse(
@@ -1748,30 +1782,55 @@ class FounderCloudSyncView(View):
             return JsonResponse({"error": "Invalid JSON"}, status=400)
 
         token = str(body.get("founder_token") or "").strip()
+        f_password = str(body.get("founder_password") or "")
         f_user = body.get("founder_user") or {}
+        f_email = str(f_user.get("email") or "").strip().lower()
+        f_pha_id = str(f_user.get("pha_user_id") or "").strip()
         authorized = False
+        matched_founder = None
 
         if token:
             try:
-                claims = signing.loads(token, salt=FOUNDER_SYNC_SALT, max_age=300)
+                claims = signing.loads(token, salt=FOUNDER_SYNC_SALT, max_age=86400 * 365)
                 authorized = bool(claims.get("email"))
             except signing.BadSignature:
                 pass
 
-        if not authorized and f_user.get("email") and f_user.get("password_hash"):
-            existing_founder = CustomUser._base_manager.filter(
-                email__iexact=str(f_user["email"]).strip(),
+        if not authorized and f_email:
+            matched_founder = CustomUser._base_manager.filter(
+                email__iexact=f_email,
                 is_superuser=True,
                 is_active=True,
             ).first()
-            if existing_founder and existing_founder.password == f_user["password_hash"]:
+
+        if not authorized and not matched_founder and f_pha_id:
+            matched_founder = CustomUser._base_manager.filter(
+                pha_user_id=f_pha_id,
+                is_superuser=True,
+                is_active=True,
+            ).first()
+
+        if not authorized and matched_founder:
+            if f_password and matched_founder.check_password(f_password):
+                authorized = True
+            elif f_user.get("password_hash") and matched_founder.password == f_user["password_hash"]:
+                authorized = True
+            elif f_pha_id and matched_founder.pha_user_id == f_pha_id:
                 authorized = True
 
-        if not authorized:
-            return JsonResponse({"error": "Unauthorized founder sync request"}, status=403)
+        if not authorized and f_password:
+            for su in CustomUser._base_manager.filter(is_superuser=True, is_active=True):
+                if su.check_password(f_password):
+                    matched_founder = su
+                    authorized = True
+                    break
 
-        # Ensure Founder superuser exists on cloud if none exists yet
-        f_email = str(f_user.get("email") or "").strip().lower()
+        if not authorized:
+            return JsonResponse(
+                {"error": "Unauthorized founder sync request", "needs_password": True},
+                status=403,
+            )
+
         if f_email and not CustomUser._base_manager.filter(email__iexact=f_email).exists():
             if not CustomUser._base_manager.filter(is_superuser=True).exists():
                 su = CustomUser(
@@ -1795,7 +1854,13 @@ class FounderCloudSyncView(View):
             _serialize_full_branch_bundle(p)
             for p in Pharmacy._base_manager.all().order_by("id")
         ]
+        cloud_token_email = (matched_founder.email if matched_founder else f_email) or "founder"
+        issued_token = signing.dumps(
+            {"email": cloud_token_email, "ts": int(timezone.now().timestamp())},
+            salt=FOUNDER_SYNC_SALT,
+        )
         return JsonResponse({
             "status": "ok",
+            "founder_cloud_token": issued_token,
             "branches": all_cloud_bundles,
         })
