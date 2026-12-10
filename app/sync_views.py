@@ -1,3 +1,4 @@
+from pathlib import Path
 import os
 import urllib.error
 import urllib.request
@@ -1272,6 +1273,13 @@ class CloudBridgeSyncView(JsonSyncView):
 
         device_id = str(payload.get("device_id") or "local-bridge").strip()
         bearer_token = (
+        if not token and getattr(request.user, "pharmacy", None):
+            token, _ = _load_saved_cloud_token(request.user.pharmacy)
+        if not token and getattr(request.user, "pharmacy", None) and cloud_url:
+            try:
+                token = bootstrap_offline_account_to_cloud(request.user.pharmacy, cloud_url)
+            except Exception:
+                pass
             str(payload.get("cloud_token") or "").strip()
             or getattr(settings, "CLOUD_SYNC_TOKEN", "")
             or os.getenv("CLOUD_SYNC_TOKEN", "")
@@ -1361,3 +1369,187 @@ class CloudBridgeSyncView(JsonSyncView):
                 {"status": "offline", "error": f"Cloud server unreachable: {exc}"},
                 status=503,
             )
+
+
+# --- Bidirectional Offline <-> Cloud Account Bootstrap Helpers ---
+def _token_store_path():
+    return Path(settings.BASE_DIR) / ".cloud_sync_tokens.json"
+
+
+def _save_cloud_token(pharmacy, token, cloud_pid=None):
+    if not pharmacy or not token:
+        return
+    p = _token_store_path()
+    try:
+        store = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except Exception:
+        store = {}
+    key = (pharmacy.branch_code or pharmacy.email or str(pharmacy.id)).strip().lower()
+    store[key] = {"capability_token": token, "cloud_pharmacy_id": cloud_pid}
+    p.write_text(json.dumps(store, indent=2), encoding="utf-8")
+
+
+def _load_saved_cloud_token(pharmacy):
+    if not pharmacy:
+        return "", None
+    p = _token_store_path()
+    if not p.exists():
+        return "", None
+    try:
+        store = json.loads(p.read_text(encoding="utf-8"))
+        key = (pharmacy.branch_code or pharmacy.email or str(pharmacy.id)).strip().lower()
+        entry = store.get(key) or {}
+        return entry.get("capability_token", ""), entry.get("cloud_pharmacy_id")
+    except Exception:
+        return "", None
+
+
+def bootstrap_offline_account_to_cloud(pharmacy, cloud_url):
+    """Pushes a locally created pharmacy + user accounts to cloud and returns capability_token."""
+    if not pharmacy or not cloud_url:
+        return ""
+    users_payload = []
+    for u in CustomUser._base_manager.filter(pharmacy_id=pharmacy.id):
+        users_payload.append({
+            "uuid": str(getattr(u, "uuid", "") or ""),
+            "email": u.email,
+            "first_name": u.first_name,
+            "last_name": u.last_name,
+            "role": getattr(u, "role", "PHARMACIST"),
+            "password_hash": u.password,
+            "is_active": u.is_active,
+        })
+    payload = {
+        "pharmacy": {
+            "uuid": str(getattr(pharmacy, "uuid", "") or ""),
+            "shop_name": pharmacy.shop_name,
+            "email": pharmacy.email,
+            "branch_code": pharmacy.branch_code,
+            "phone": getattr(pharmacy, "phone", "") or "",
+            "address": getattr(pharmacy, "address", "") or "",
+        },
+        "users": users_payload,
+    }
+    req = urllib.request.Request(
+        f"{cloud_url.rstrip('/')}/api/sync/bootstrap-branch/",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    resp = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+    token = resp.get("capability_token", "")
+    if token:
+        _save_cloud_token(pharmacy, token, resp.get("pharmacy_id"))
+    return token
+
+
+def pull_cloud_account_to_local(cloud_url, email, password):
+    """Logs into cloud using credentials created online and pulls pharmacy, users, and stock into local SQLite."""
+    if not cloud_url or not email or not password:
+        return None
+    req = urllib.request.Request(
+        f"{cloud_url.rstrip('/')}/api/auth/offline-login-sync/",
+        data=json.dumps({"email": email, "password": password}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    auth = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+    token = auth.get("capability_token", "")
+    cloud_pid = auth.get("pharmacy_id")
+    user_data = auth.get("user") or {}
+    if not cloud_pid:
+        return None
+
+    pull_req = urllib.request.Request(
+        f"{cloud_url.rstrip('/')}/api/sync/pull/?pharmacy_id={cloud_pid}",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    data = json.loads(urllib.request.urlopen(pull_req, timeout=15).read().decode("utf-8"))
+    p_info = data.get("pharmacy") or auth.get("pharmacy") or {}
+
+    pharmacy = None
+    if p_info.get("branch_code"):
+        pharmacy = Pharmacy.objects.filter(branch_code=p_info["branch_code"]).first()
+    if not pharmacy and p_info.get("email"):
+        pharmacy = Pharmacy.objects.filter(email__iexact=p_info["email"]).first()
+    if not pharmacy:
+        pharmacy = Pharmacy.objects.create(
+            shop_name=p_info.get("shop_name") or "Synced Pharmacy",
+            email=p_info.get("email") or email,
+            branch_code=p_info.get("branch_code") or f"BR-{cloud_pid}",
+        )
+
+    _upsert_pharmacy(pharmacy.id, p_info)
+    for u in data.get("users") or [user_data]:
+        _upsert_branch_user(u, pharmacy.id, "cloud-pull")
+
+    helper = SyncPushView()
+    with pharmacy_context(pharmacy.id):
+        for m in data.get("records", {}).get("medication", []):
+            helper._sync_medication(m, pharmacy.id, "cloud-pull", [])
+        for b in data.get("records", {}).get("medicationbatch", []):
+            helper._sync_medication_batch(b, pharmacy.id, "cloud-pull", [])
+
+    _save_cloud_token(pharmacy, token, cloud_pid)
+    return CustomUser._base_manager.filter(email__iexact=email).first()
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class BootstrapBranchSyncView(View):
+    """Cloud endpoint: creates a new offline-registered Pharmacy + Users in cloud DB and returns a sync token."""
+    def post(self, request):
+        try:
+            body = json.loads(request.body.decode("utf-8") or "{}")
+        except Exception:
+            return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+        p_info = body.get("pharmacy") or {}
+        users = body.get("users") or []
+        branch_code = (p_info.get("branch_code") or "").strip()
+        p_email = (p_info.get("email") or "").strip()
+
+        if not branch_code and not p_email:
+            return JsonResponse({"error": "branch_code or email required"}, status=400)
+
+        pharmacy = None
+        if branch_code:
+            pharmacy = Pharmacy.objects.filter(branch_code=branch_code).first()
+        if not pharmacy and p_email:
+            pharmacy = Pharmacy.objects.filter(email__iexact=p_email).first()
+
+        if pharmacy:
+            # Verify password hash matches an existing user of this branch before issuing a token
+            matched_user = None
+            for u_rec in users:
+                u_email = (u_rec.get("email") or "").strip()
+                u_hash = u_rec.get("password_hash") or ""
+                existing = CustomUser._base_manager.filter(pharmacy_id=pharmacy.id, email__iexact=u_email).first()
+                if existing and u_hash and existing.password == u_hash:
+                    matched_user = existing
+                    break
+            if not matched_user:
+                return JsonResponse({"error": "Branch already exists in cloud with different credentials."}, status=403)
+            _upsert_pharmacy(pharmacy.id, p_info)
+            for u_rec in users:
+                _upsert_branch_user(u_rec, pharmacy.id, "offline-bootstrap")
+            user = matched_user
+        else:
+            pharmacy = Pharmacy.objects.create(
+                shop_name=p_info.get("shop_name") or "Synced Pharmacy",
+                email=p_email or (users[0].get("email") if users else ""),
+                branch_code=branch_code or f"BR-{Pharmacy.objects.count() + 1}",
+            )
+            _upsert_pharmacy(pharmacy.id, p_info)
+            for u_rec in users:
+                _upsert_branch_user(u_rec, pharmacy.id, "offline-bootstrap")
+            user = CustomUser._base_manager.filter(pharmacy_id=pharmacy.id).first()
+
+        if not user:
+            return JsonResponse({"error": "No user provided for branch"}, status=400)
+
+        token = capability_token
+        return JsonResponse({
+            "status": "ok",
+            "pharmacy_id": pharmacy.id,
+            "capability_token": token,
+        })

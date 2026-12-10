@@ -137,3 +137,5 @@ def _configure_sqlite_wal(sender, connection, **kwargs):
             cur.execute("PRAGMA synchronous=NORMAL;")
             cur.execute("PRAGMA busy_timeout=30000;")
 connection_created.connect(_configure_sqlite_wal)
+
+CLOUD_SYNC_URL = os.environ.get("CLOUD_SYNC_URL", "https://pharmaauditos.pythonanywhere.com")

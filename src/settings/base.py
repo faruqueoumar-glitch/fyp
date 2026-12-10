@@ -157,3 +157,5 @@ if _render_url and _render_url not in CSRF_TRUSTED_ORIGINS:
 SYNC_RELAY_URL = os.environ.get('SYNC_RELAY_URL', 'https://pharmaauditos.pythonanywhere.com')
 SYNC_CAPABILITY_TOKEN = os.environ.get('SYNC_CAPABILITY_TOKEN', '')
 SYNC_CAPABILITY_TOKEN_MAX_AGE_SECONDS = 18 * 60 * 60
+
+CLOUD_SYNC_URL = os.environ.get("CLOUD_SYNC_URL", "https://pharmaauditos.pythonanywhere.com")

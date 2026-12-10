@@ -4,6 +4,7 @@ from .sync_views import (
     LinkOfflineAccountView,
     OfflineLoginSyncView,
     SyncPullView,
+    BootstrapBranchSyncView,
     SyncPushView,
     CloudBridgeSyncView,
     SyncStatusView,
