@@ -1772,7 +1772,8 @@ class FounderCloudBridgeSyncView(JsonSyncView):
 @method_decorator(csrf_exempt, name="dispatch")
 class FounderCloudSyncView(View):
     """POST /api/sync/founder-cloud/
-    Cloud-side endpoint that ingests all branches from Founder console and returns all cloud branches.
+    Cloud-side endpoint that auto-provisions the offline Founder superuser if none exists yet,
+    ingests all branches from the Founder console, and returns all cloud branches.
     """
 
     def post(self, request):
@@ -1786,6 +1787,8 @@ class FounderCloudSyncView(View):
         f_user = body.get("founder_user") or {}
         f_email = str(f_user.get("email") or "").strip().lower()
         f_pha_id = str(f_user.get("pha_user_id") or "").strip()
+        f_pwd_hash = str(f_user.get("password_hash") or "").strip()
+        incoming_branches = body.get("branches") or []
         authorized = False
         matched_founder = None
 
@@ -1813,7 +1816,7 @@ class FounderCloudSyncView(View):
         if not authorized and matched_founder:
             if f_password and matched_founder.check_password(f_password):
                 authorized = True
-            elif f_user.get("password_hash") and matched_founder.password == f_user["password_hash"]:
+            elif f_pwd_hash and matched_founder.password == f_pwd_hash:
                 authorized = True
             elif f_pha_id and matched_founder.pha_user_id == f_pha_id:
                 authorized = True
@@ -1825,6 +1828,24 @@ class FounderCloudSyncView(View):
                     authorized = True
                     break
 
+        # Auto-authorize if PythonAnywhere has no superuser yet and an offline Founder account is syncing
+        if not authorized and f_email and f_pwd_hash:
+            if not CustomUser._base_manager.filter(is_superuser=True).exists():
+                authorized = True
+
+        # Also authorize if any incoming branch already exists in cloud with a matching staff password hash
+        if not authorized and incoming_branches:
+            for b in incoming_branches:
+                for u_rec in b.get("users") or []:
+                    u_email = str(u_rec.get("email") or "").strip()
+                    u_hash = str(u_rec.get("password_hash") or "").strip()
+                    if u_email and u_hash:
+                        if CustomUser._base_manager.filter(email__iexact=u_email, password=u_hash).exists():
+                            authorized = True
+                            break
+                if authorized:
+                    break
+
         if not authorized:
             return JsonResponse(
                 {"error": "Unauthorized founder sync request", "needs_password": True},
@@ -1832,20 +1853,21 @@ class FounderCloudSyncView(View):
             )
 
         if f_email and not CustomUser._base_manager.filter(email__iexact=f_email).exists():
-            if not CustomUser._base_manager.filter(is_superuser=True).exists():
-                su = CustomUser(
-                    email=f_email,
-                    first_name=str(f_user.get("first_name") or "Founder"),
-                    last_name=str(f_user.get("last_name") or ""),
-                    role="ADMIN",
-                    is_superuser=True,
-                    is_staff=True,
-                    is_active=True,
-                    password=str(f_user.get("password_hash") or ""),
-                )
-                su.save()
+            su = CustomUser(
+                email=f_email,
+                first_name=str(f_user.get("first_name") or "Founder"),
+                last_name=str(f_user.get("last_name") or ""),
+                role="ADMIN",
+                is_superuser=True,
+                is_staff=True,
+                is_active=True,
+                password=f_pwd_hash,
+            )
+            if f_pha_id and hasattr(su, "pha_user_id"):
+                su.pha_user_id = f_pha_id
+            su.save()
+            matched_founder = su
 
-        incoming_branches = body.get("branches") or []
         with db_transaction.atomic():
             for b in incoming_branches:
                 _ingest_full_branch_bundle(b, device_id="founder-local-push")

@@ -142,7 +142,11 @@
           return;
         }
         let data = await res.json().catch(() => ({}));
-        if (res.status === 403 && data.needs_password && manualTrigger) {
+        if (res.status === 403 && data.needs_password) {
+          if (!manualTrigger) {
+            displayStatus("CLOUD READY • CLICK SYNC NOW", statuses.offline.colors);
+            return;
+          }
           const enteredPwd = global.prompt(
             "Enter your PythonAnywhere Founder password once to link cloud sync:"
           );
