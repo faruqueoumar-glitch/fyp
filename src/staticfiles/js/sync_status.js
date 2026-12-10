@@ -7,10 +7,12 @@
   }
 
   const statusText = document.getElementById("syncPillText");
+  const statusDot = document.getElementById("syncPillDot");
   const syncButton = document.getElementById("manual-sync-btn");
   const pharmacyId = global.PharmaAuditStorage.normalizePharmacyId(
     pill.dataset.pharmacyId
   );
+  const isSuperuser = pill.dataset.isSuperuser === "true";
   let cloudAvailable = false;
   let statusReady = false;
   let syncing = false;
@@ -20,58 +22,60 @@
 
   function displayStatus(label, colors) {
     statusText.textContent = label;
-    pill.style.backgroundColor = colors.background;
     pill.style.color = colors.foreground;
     pill.style.borderColor = colors.border;
+    if (statusDot) {
+      statusDot.style.backgroundColor = colors.dot;
+    }
   }
 
   const statuses = {
     online: {
       label: "ONLINE • CLOUD SYNCED",
       colors: {
-        background: "#d1fae5",
-        foreground: "#065f46",
+        foreground: "#86efac",
         border: "#10b981",
+        dot: "#4ade80",
       },
     },
     offline: {
       label: "OFFLINE MODE • SAVING LOCALLY",
       colors: {
-        background: "#fef3c7",
-        foreground: "#92400e",
+        foreground: "#fcd34d",
         border: "#f59e0b",
+        dot: "#fbbf24",
       },
     },
     syncing: (count) => ({
       label: `SYNCING ${count} PENDING SALES...`,
       colors: {
-        background: "#e0f2fe",
-        foreground: "#075985",
+        foreground: "#7dd3fc",
         border: "#38bdf8",
+        dot: "#38bdf8",
       },
     }),
     unavailable: {
       label: "SYNC STATUS UNAVAILABLE",
       colors: {
-        background: "#ffe4e6",
-        foreground: "#9f1239",
+        foreground: "#fda4af",
         border: "#f43f5e",
+        dot: "#fb7185",
       },
     },
     quarantine: {
       label: "QUARANTINED • ADMIN REVIEW REQUIRED",
       colors: {
-        background: "#fee2e2",
-        foreground: "#991b1b",
+        foreground: "#fca5a5",
         border: "#ef4444",
+        dot: "#f87171",
       },
     },
     variance: {
       label: "SYNCED • STOCK VARIANCE ALERTED",
       colors: {
-        background: "#ffedd5",
-        foreground: "#9a3412",
+        foreground: "#fdba74",
         border: "#fb923c",
+        dot: "#fb923c",
       },
     },
   };
@@ -92,12 +96,73 @@
     return global.PharmaAuditOfflineVault.getPendingCount(pharmacyId);
   }
 
-  async function syncNow() {
+  async function syncNow(event) {
+    const manualTrigger = Boolean(event && event.type === "click");
     if (syncing) {
       return;
     }
-    if (!pharmacyId || !navigator.onLine) {
+    if ((!pharmacyId && !isSuperuser) || !navigator.onLine) {
       setState("offline");
+      return;
+    }
+
+    if (isSuperuser && !pharmacyId) {
+      syncing = true;
+      if (syncButton) {
+        syncButton.disabled = true;
+      }
+      try {
+        displayStatus("SYNCING ALL BRANCHES...", statuses.syncing(0).colors);
+        const csrfToken =
+          document.querySelector("[name=csrfmiddlewaretoken]")?.value ||
+          document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] ||
+          "";
+        const res = await fetch("/api/sync/founder-bridge/", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({
+            cloud_url: syncButton?.dataset.cloudUrl || "",
+            device_id: syncButton?.dataset.deviceId || "founder-console",
+          }),
+        });
+        if (res.status === 503) {
+          cloudAvailable = false;
+          setState("offline");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `Founder sync failed (${res.status})`);
+        }
+        cloudAvailable = true;
+        backoffDelayMs = 15000;
+        const pushed = data.branches_pushed ?? 0;
+        const pulled = data.branches_pulled ?? 0;
+        displayStatus(
+          `ONLINE • SYNCED ${pushed}↑ / ${pulled}↓ BRANCHES`,
+          statuses.online.colors
+        );
+        if (manualTrigger && global.location.pathname.startsWith("/founder")) {
+          global.setTimeout(() => global.location.reload(), 900);
+        }
+      } catch (error) {
+        cloudAvailable = false;
+        console.error("Founder sync failed:", error);
+        const msg = String(error?.message || "SYNC FAILED").slice(0, 48).toUpperCase();
+        displayStatus(`SYNC ERROR • ${msg}`, statuses.unavailable.colors);
+      } finally {
+        syncing = false;
+        statusReady = true;
+        if (syncButton) {
+          syncButton.disabled = false;
+        }
+      }
       return;
     }
 
@@ -191,6 +256,25 @@
         }
       }
 
+      const bridgeResponse = await fetch("/api/sync/cloud-bridge/", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-Pharmacy-ID": String(pharmacyId),
+        },
+        body: JSON.stringify({
+          cloud_url: syncButton?.dataset.cloudUrl || "",
+          device_id: syncButton?.dataset.deviceId || "device-local",
+          pharmacy_id: Number(pharmacyId),
+        }),
+      });
+      if (bridgeResponse.status === 503) {
+        nativeOffline = true;
+      }
+
       const response = await fetch(
         `/api/sync/pull/?pharmacy_id=${encodeURIComponent(pharmacyId)}`,
         {
@@ -265,7 +349,7 @@
   async function initialize() {
     try {
       await global.PharmaAuditOfflineVault.initialize(pharmacyId);
-      if (!pharmacyId) {
+      if (!pharmacyId && !isSuperuser) {
         statusReady = true;
         setState("offline");
         return;

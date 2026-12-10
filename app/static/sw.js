@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pharmaudit-os-v2';
+const CACHE_NAME = 'pharmaudit-os-v4';
 const OFFLINE_URL = '/offline/';
 const SYNC_TAG = 'pharmaaudit-outbox-sync';
 

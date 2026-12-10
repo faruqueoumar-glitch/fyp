@@ -16,6 +16,12 @@
     "commitOfflineSale",
   ];
 
+  function isLocalDjangoHost() {
+    return ["localhost", "127.0.0.1", "::1"].includes(
+      global.location?.hostname?.toLowerCase()
+    );
+  }
+
   function normalizePharmacyId(value) {
     const id = Number(value);
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -497,6 +503,7 @@
     IndexedDBAdapter,
     NativeSQLiteBridgeAdapter,
     createStorageAdapter,
+    isLocalDjangoHost,
     normalizePharmacyId,
   });
 })(window);

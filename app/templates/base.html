@@ -69,7 +69,7 @@
       data-is-superuser="{{ request.user.is_superuser|yesno:'true,false' }}"
       role="status"
       aria-live="polite"
-      style="position:fixed;bottom:26px;right:24px;z-index:9999;transform:none;margin:0;display:inline-flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;border-radius:9999px;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);color:#f8fafc;border:1px solid rgba(255,255,255,0.12);box-shadow:0 10px 25px -5px rgba(15,23,42,0.35);font-size:11px;font-weight:600;letter-spacing:.02em;"
+      style="position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:9999;margin:0;max-width:calc(100vw - 140px);white-space:nowrap;display:inline-flex;align-items:center;gap:10px;padding:7px 10px 7px 14px;border-radius:9999px;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);color:#f8fafc;border:1px solid rgba(255,255,255,0.12);box-shadow:0 10px 25px -5px rgba(15,23,42,0.35);font-size:11px;font-weight:600;letter-spacing:.02em;"
     >
       <span id="syncPillDot" aria-hidden="true" style="width:8px;height:8px;flex:none;border-radius:50%;background:#fbbf24;box-shadow:0 0 8px currentColor;"></span>
       <span id="syncPillText">OFFLINE MODE • SAVING LOCALLY</span>
@@ -88,7 +88,7 @@
     <div
       id="flash-messages"
       aria-live="polite"
-      class="fixed top-5 right-5 z-50 max-w-md w-full space-y-3 px-4 sm:px-0"
+      class="fixed top-16 right-5 z-50 max-w-md w-full space-y-3 px-4 sm:px-0"
     >
       {% for message in messages %}
       <div
@@ -685,7 +685,7 @@
     <script src="{% static 'js/storage_adapter.js' %}"></script>
     <script src="{% static 'js/offline_outbox.js' %}"></script>
     <script src="{% static 'js/offline_vault.js' %}"></script>
-    <script src="{% static 'js/sync_status.js' %}"></script>
+    <script src="{% static 'js/sync_status.js' %}?v=20261210top"></script>
     {% endif %}
   </body>
 </html>

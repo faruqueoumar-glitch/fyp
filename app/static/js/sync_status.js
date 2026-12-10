@@ -113,6 +113,10 @@
       }
       try {
         displayStatus("SYNCING ALL BRANCHES...", statuses.syncing(0).colors);
+        const csrfToken =
+          document.querySelector("[name=csrfmiddlewaretoken]")?.value ||
+          document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] ||
+          "";
         const res = await fetch("/api/sync/founder-bridge/", {
           method: "POST",
           credentials: "same-origin",
@@ -120,6 +124,7 @@
           headers: {
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "X-CSRFToken": csrfToken,
           },
           body: JSON.stringify({
             cloud_url: syncButton?.dataset.cloudUrl || "",
@@ -149,7 +154,8 @@
       } catch (error) {
         cloudAvailable = false;
         console.error("Founder sync failed:", error);
-        setState(navigator.onLine ? "unavailable" : "offline");
+        const msg = String(error?.message || "SYNC FAILED").slice(0, 48).toUpperCase();
+        displayStatus(`SYNC ERROR • ${msg}`, statuses.unavailable.colors);
       } finally {
         syncing = false;
         statusReady = true;

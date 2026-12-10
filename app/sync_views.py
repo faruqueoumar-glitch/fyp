@@ -1661,6 +1661,7 @@ def _ingest_full_branch_bundle(bundle, device_id="founder-sync"):
     return pharm
 
 
+@method_decorator(csrf_exempt, name="dispatch")
 class FounderCloudBridgeSyncView(JsonSyncView):
     """POST /api/sync/founder-bridge/
     Founder superuser endpoint: syncs ALL branches, Verified Live statuses, staff credentials,
