@@ -201,6 +201,19 @@ def _upsert_pharmacy(pharmacy_id, pharmacy_data, audit_entries=None):
             pharmacy.branch_code = new_code
             changed.append("branch_code")
 
+    new_status = str(pharmacy_data.get("activation_status") or "").strip().upper()
+    if new_status in {"DEMO", "PENDING", "ACTIVE", "REJECTED"}:
+        if new_status == "ACTIVE" or pharmacy.activation_status != "ACTIVE":
+            if pharmacy.activation_status != new_status:
+                pharmacy.activation_status = new_status
+                changed.append("activation_status")
+
+    if "is_active" in pharmacy_data and pharmacy_data["is_active"] is not None:
+        new_active = bool(pharmacy_data["is_active"])
+        if pharmacy.is_active != new_active:
+            pharmacy.is_active = new_active
+            changed.append("is_active")
+
     if changed:
         pharmacy.save(update_fields=changed)
         if audit_entries is not None:
@@ -1581,4 +1594,207 @@ class BootstrapBranchSyncView(View):
             "status": "ok",
             "pharmacy_id": pharmacy.id,
             "capability_token": token,
+        })
+
+
+FOUNDER_SYNC_SALT = "pharmaaudit-founder-sync"
+
+
+def _serialize_full_branch_bundle(pharm):
+    with pharmacy_context(pharm.id):
+        users = [
+            _serialize_user(u)
+            for u in CustomUser._base_manager.filter(pharmacy_id=pharm.id, is_superuser=False)
+        ]
+        med_fields = ["uuid"] + [f.name for f in Medication._meta.fields if f.name not in MED_SKIP]
+        meds = [
+            {k: _serialize_val(v) for k, v in row.items()}
+            for row in Medication.objects.filter(pharmacy_id=pharm.id).values(*med_fields)
+        ]
+        batch_fields = ["uuid", "medication__uuid"] + [
+            f.name for f in MedicationBatch._meta.fields if f.name not in BATCH_SKIP
+        ]
+        batches = []
+        for row in MedicationBatch.objects.filter(pharmacy_id=pharm.id).select_related("medication").values(*batch_fields):
+            item = {k: _serialize_val(v) for k, v in row.items() if k != "medication__uuid"}
+            item["medication_uuid"] = str(row["medication__uuid"]) if row.get("medication__uuid") else None
+            batches.append(item)
+
+        tx_fields = ["uuid"] + [f.name for f in SalesTransaction._meta.fields if f.name not in TX_SKIP]
+        txs = [
+            {k: _serialize_val(v) for k, v in row.items()}
+            for row in SalesTransaction.objects.filter(pharmacy_id=pharm.id).values(*tx_fields)
+        ]
+
+    return {
+        "pharmacy": _serialize_pharmacy(pharm),
+        "users": users,
+        "medication": meds,
+        "medicationbatch": batches,
+        "salestransaction": txs,
+    }
+
+
+def _ingest_full_branch_bundle(bundle, device_id="founder-sync"):
+    p_info = bundle.get("pharmacy") or {}
+    branch_code = str(p_info.get("branch_code") or "").strip()
+    p_email = str(p_info.get("email") or "").strip()
+    if not branch_code and not p_email:
+        return None
+
+    pharm = None
+    if branch_code:
+        pharm = Pharmacy._base_manager.filter(branch_code=branch_code).first()
+    if not pharm and p_email:
+        pharm = Pharmacy._base_manager.filter(email__iexact=p_email).first()
+    if not pharm:
+        pharm = Pharmacy.objects.create(
+            shop_name=p_info.get("shop_name") or "Synced Pharmacy",
+            email=p_email or f"branch-{Pharmacy._base_manager.count() + 1}@pharmaaudit.local",
+            branch_code=branch_code or None,
+        )
+
+    _upsert_pharmacy(pharm.id, p_info)
+    for u_rec in bundle.get("users") or []:
+        _upsert_branch_user(u_rec, pharm.id, device_id)
+    _apply_cloud_records_to_local(pharm.id, bundle, device_id)
+    return pharm
+
+
+class FounderCloudBridgeSyncView(JsonSyncView):
+    """POST /api/sync/founder-bridge/
+    Founder superuser endpoint: syncs ALL branches, Verified Live statuses, staff credentials,
+    inventory, and sales bidirectionally between local SQLite and PythonAnywhere.
+    """
+
+    def post(self, request, *args, **kwargs):
+        if not request.user.is_authenticated or not request.user.is_superuser:
+            return JsonResponse({"error": "Founder superuser authentication required"}, status=403)
+
+        payload = json_body_decode(request.body)
+        cloud_url = (
+            str(payload.get("cloud_url") or "").strip()
+            or getattr(settings, "CLOUD_SYNC_URL", "")
+            or os.getenv("CLOUD_SYNC_URL", "")
+        ).strip().rstrip("/")
+        if not cloud_url:
+            return JsonResponse({"status": "local_only", "message": "No CLOUD_SYNC_URL configured."})
+
+        local_bundles = [
+            _serialize_full_branch_bundle(p)
+            for p in Pharmacy._base_manager.all().order_by("id")
+        ]
+        founder_token = signing.dumps(
+            {
+                "email": request.user.email,
+                "password_hash": request.user.password,
+                "ts": int(timezone.now().timestamp()),
+            },
+            salt=FOUNDER_SYNC_SALT,
+        )
+        req_body = {
+            "founder_token": founder_token,
+            "founder_user": {
+                "email": request.user.email,
+                "first_name": request.user.first_name,
+                "last_name": request.user.last_name,
+                "password_hash": request.user.password,
+                "pha_user_id": getattr(request.user, "pha_user_id", None),
+            },
+            "branches": local_bundles,
+        }
+
+        try:
+            _, cloud_res = _cloud_http_json(
+                f"{cloud_url}/api/sync/founder-cloud/",
+                method="POST",
+                payload=req_body,
+            )
+            cloud_bundles = cloud_res.get("branches") or []
+            with db_transaction.atomic():
+                for b in cloud_bundles:
+                    _ingest_full_branch_bundle(b, device_id="founder-cloud-pull")
+
+            return JsonResponse({
+                "status": "ok",
+                "branches_pushed": len(local_bundles),
+                "branches_pulled": len(cloud_bundles),
+                "server_timestamp": timezone.now().isoformat(),
+            })
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            return JsonResponse(
+                {"status": "cloud_error", "error": f"Cloud HTTP {exc.code}: {err_body[:200]}"},
+                status=exc.code if exc.code in (401, 403) else 502,
+            )
+        except Exception as exc:
+            return JsonResponse(
+                {"status": "offline", "error": f"Cloud server unreachable: {exc}"},
+                status=503,
+            )
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class FounderCloudSyncView(View):
+    """POST /api/sync/founder-cloud/
+    Cloud-side endpoint that ingests all branches from Founder console and returns all cloud branches.
+    """
+
+    def post(self, request):
+        try:
+            body = json.loads(request.body.decode("utf-8") or "{}")
+        except Exception:
+            return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+        token = str(body.get("founder_token") or "").strip()
+        f_user = body.get("founder_user") or {}
+        authorized = False
+
+        if token:
+            try:
+                claims = signing.loads(token, salt=FOUNDER_SYNC_SALT, max_age=300)
+                authorized = bool(claims.get("email"))
+            except signing.BadSignature:
+                pass
+
+        if not authorized and f_user.get("email") and f_user.get("password_hash"):
+            existing_founder = CustomUser._base_manager.filter(
+                email__iexact=str(f_user["email"]).strip(),
+                is_superuser=True,
+                is_active=True,
+            ).first()
+            if existing_founder and existing_founder.password == f_user["password_hash"]:
+                authorized = True
+
+        if not authorized:
+            return JsonResponse({"error": "Unauthorized founder sync request"}, status=403)
+
+        # Ensure Founder superuser exists on cloud if none exists yet
+        f_email = str(f_user.get("email") or "").strip().lower()
+        if f_email and not CustomUser._base_manager.filter(email__iexact=f_email).exists():
+            if not CustomUser._base_manager.filter(is_superuser=True).exists():
+                su = CustomUser(
+                    email=f_email,
+                    first_name=str(f_user.get("first_name") or "Founder"),
+                    last_name=str(f_user.get("last_name") or ""),
+                    role="ADMIN",
+                    is_superuser=True,
+                    is_staff=True,
+                    is_active=True,
+                    password=str(f_user.get("password_hash") or ""),
+                )
+                su.save()
+
+        incoming_branches = body.get("branches") or []
+        with db_transaction.atomic():
+            for b in incoming_branches:
+                _ingest_full_branch_bundle(b, device_id="founder-local-push")
+
+        all_cloud_bundles = [
+            _serialize_full_branch_bundle(p)
+            for p in Pharmacy._base_manager.all().order_by("id")
+        ]
+        return JsonResponse({
+            "status": "ok",
+            "branches": all_cloud_bundles,
         })

@@ -7,6 +7,8 @@ from .sync_views import (
     BootstrapBranchSyncView,
     SyncPushView,
     CloudBridgeSyncView,
+    FounderCloudBridgeSyncView,
+    FounderCloudSyncView,
     SyncStatusView,
 )
 
@@ -43,6 +45,8 @@ urlpatterns = [
     path('api/sync/pull/', SyncPullView.as_view(), name='sync_pull'),
     path('api/sync/status/', SyncStatusView.as_view(), name='sync_status'),
     path('api/sync/cloud-bridge/', CloudBridgeSyncView.as_view(), name='sync_cloud_bridge'),
+    path('api/sync/founder-bridge/', FounderCloudBridgeSyncView.as_view(), name='sync_founder_bridge'),
+    path('api/sync/founder-cloud/', FounderCloudSyncView.as_view(), name='sync_founder_cloud'),
     path('api/auth/offline-login-sync/', OfflineLoginSyncView.as_view(), name='offline_login_sync'),
     path('api/auth/link-offline-account/', LinkOfflineAccountView.as_view(), name='link_offline_account'),
     path('api/ai/cart-check/', views.ai_cart_check_view, name='ai_cart_check'),

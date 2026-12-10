@@ -12,6 +12,7 @@
   const pharmacyId = global.PharmaAuditStorage.normalizePharmacyId(
     pill.dataset.pharmacyId
   );
+  const isSuperuser = pill.dataset.isSuperuser === "true";
   let cloudAvailable = false;
   let statusReady = false;
   let syncing = false;
@@ -95,12 +96,67 @@
     return global.PharmaAuditOfflineVault.getPendingCount(pharmacyId);
   }
 
-  async function syncNow() {
+  async function syncNow(event) {
+    const manualTrigger = Boolean(event && event.type === "click");
     if (syncing) {
       return;
     }
-    if (!pharmacyId || !navigator.onLine) {
+    if ((!pharmacyId && !isSuperuser) || !navigator.onLine) {
       setState("offline");
+      return;
+    }
+
+    if (isSuperuser && !pharmacyId) {
+      syncing = true;
+      if (syncButton) {
+        syncButton.disabled = true;
+      }
+      try {
+        displayStatus("SYNCING ALL BRANCHES...", statuses.syncing(0).colors);
+        const res = await fetch("/api/sync/founder-bridge/", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+          },
+          body: JSON.stringify({
+            cloud_url: syncButton?.dataset.cloudUrl || "",
+            device_id: syncButton?.dataset.deviceId || "founder-console",
+          }),
+        });
+        if (res.status === 503) {
+          cloudAvailable = false;
+          setState("offline");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `Founder sync failed (${res.status})`);
+        }
+        cloudAvailable = true;
+        backoffDelayMs = 15000;
+        const pushed = data.branches_pushed ?? 0;
+        const pulled = data.branches_pulled ?? 0;
+        displayStatus(
+          `ONLINE • SYNCED ${pushed}↑ / ${pulled}↓ BRANCHES`,
+          statuses.online.colors
+        );
+        if (manualTrigger && global.location.pathname.startsWith("/founder")) {
+          global.setTimeout(() => global.location.reload(), 900);
+        }
+      } catch (error) {
+        cloudAvailable = false;
+        console.error("Founder sync failed:", error);
+        setState(navigator.onLine ? "unavailable" : "offline");
+      } finally {
+        syncing = false;
+        statusReady = true;
+        if (syncButton) {
+          syncButton.disabled = false;
+        }
+      }
       return;
     }
 
@@ -287,7 +343,7 @@
   async function initialize() {
     try {
       await global.PharmaAuditOfflineVault.initialize(pharmacyId);
-      if (!pharmacyId) {
+      if (!pharmacyId && !isSuperuser) {
         statusReady = true;
         setState("offline");
         return;
