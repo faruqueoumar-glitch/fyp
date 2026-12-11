@@ -15,6 +15,7 @@ from .sync_views import (
 urlpatterns = [
     # Dashboard & Auth
     path('', views.home_view, name='home'),
+    path('promo-banner/', views.promo_banner_view, name='promo_banner'),
     path('dashboard/', views.dashboard_view, name='dashboard'),
     path('founder/', views.founder_dashboard_view, name='founder_dashboard'),
     path('founder/users/', views.founder_users_view, name='founder_users'),

@@ -9,6 +9,7 @@ from decimal import Decimal
 from django.core.exceptions import PermissionDenied
 from django.core import signing
 from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.hashers import identify_hasher
 from django.conf import settings
 from django.db import transaction as db_transaction
 from django.http import JsonResponse
@@ -148,7 +149,11 @@ def _is_valid_django_password_hash(value):
     val = value.strip()
     if not val or val.startswith("!"):
         return False
-    return val.count("$") >= 2
+    try:
+        identify_hasher(val)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _serialize_pharmacy(pharmacy):
@@ -266,6 +271,8 @@ def _upsert_branch_user_impl(rec, pharmacy_id, device_id="", audit_entries=None)
             return None
         if existing.pharmacy_id and existing.pharmacy_id != pharmacy_id:
             return None
+        if existing.email != email:
+            existing.email = email
 
     if not existing and rec.get("uuid"):
         try:

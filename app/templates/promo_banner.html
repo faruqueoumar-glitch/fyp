@@ -1,0 +1,260 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090F1D">
+  <meta name="description" content="PharmaAudit OS pharmacy POS, inventory, FEFO, sales audit and offline sync.">
+  <title>PharmaAudit OS | Downloadable Pharmacy Flyer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Arial, Helvetica, sans-serif;
+      background: #090F1D;
+      color: #fff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; padding: 28px 16px 40px; }
+    main { width: min(100%, 1120px); margin: 0 auto; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 0 auto 18px;
+      color: #cbd5e1;
+      font-size: 14px;
+    }
+    .download {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 13px 20px;
+      background: linear-gradient(135deg, #10B981, #059669);
+      color: #090F1D;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 8px 26px #05966933;
+    }
+    .download:hover { filter: brightness(1.06); }
+    .download:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+    .flyer {
+      overflow: hidden;
+      border: 1px solid #05966955;
+      border-radius: 14px;
+      background: #090F1D;
+      box-shadow: 0 24px 80px #0008;
+    }
+    .flyer svg { display: block; width: 100%; height: auto; }
+    .status { min-height: 22px; margin: 12px 4px 0; color: #10B981; font-size: 13px; }
+    @media (max-width: 600px) {
+      body { padding: 16px 10px 24px; }
+      .toolbar { align-items: flex-start; flex-direction: column; font-size: 12px; }
+      .download { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="toolbar">
+    <span>Shareable product flyer · PNG export at 1080 × 1350 px</span>
+    <button class="download" id="downloadFlyer" type="button">Download PNG Flyer</button>
+  </div>
+  <div class="flyer">
+    <svg id="promoFlyer" xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350" role="img" aria-labelledby="flyerTitle flyerDescription">
+      <title id="flyerTitle">PharmaAudit OS — Audit. Track. Grow.</title>
+      <desc id="flyerDescription">A pharmacy operations flyer describing point of sale, stock and batch control, sales audit, and offline sync with branch permissions.</desc>
+      <defs>
+        <linearGradient id="flyerBackground" x1="0" y1="0" x2="1080" y2="1350" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#090F1D"/>
+          <stop offset="1" stop-color="#0F172A"/>
+        </linearGradient>
+        <linearGradient id="flyerEmerald" x1="0" y1="0" x2="1" y2="1">
+          <stop stop-color="#10B981"/>
+          <stop offset="1" stop-color="#059669"/>
+        </linearGradient>
+        <linearGradient id="contactOverlay" x1="0" y1="1160" x2="0" y2="1350" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#090F1D" stop-opacity=".2"/>
+          <stop offset=".35" stop-color="#090F1D" stop-opacity=".36"/>
+          <stop offset="1" stop-color="#090F1D" stop-opacity=".48"/>
+        </linearGradient>
+        <linearGradient id="screenGlow" x1="660" y1="180" x2="1010" y2="680" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#13203B"/>
+          <stop offset="1" stop-color="#0F172A"/>
+        </linearGradient>
+        <filter id="deviceShadow" x="620" y="140" width="460" height="590" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+          <feGaussianBlur stdDeviation="18"/>
+        </filter>
+        <filter id="cardShadow" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="6"/>
+          <feOffset dy="5"/>
+          <feComponentTransfer><feFuncA type="linear" slope=".28"/></feComponentTransfer>
+          <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+
+      <rect width="1080" height="1350" fill="url(#flyerBackground)"/>
+      <circle cx="934" cy="180" r="290" fill="#13203B" opacity=".16"/>
+      <circle cx="74" cy="930" r="330" fill="#13203B" opacity=".12"/>
+      <path d="M0 0H1080V12H0Z" fill="url(#flyerEmerald)"/>
+
+      <image x="62" y="48" width="92" height="92" href="{% static 'img/pharmaaudit-logo.svg' %}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="PharmaAudit OS logo"/>
+      <text x="169" y="91" fill="#fff" font-size="31" font-weight="800" letter-spacing=".4">PharmaAudit <tspan fill="#10B981">OS</tspan></text>
+      <text x="171" y="121" fill="#b9c5dc" font-size="15" font-weight="600" letter-spacing="2.1">PHARMACY STOCK AUDITING &amp; INVENTORY OPTIMIZATION</text>
+      <path d="M62 164H1018" stroke="#059669" stroke-opacity=".38"/>
+
+      <text x="73" y="223" fill="#10B981" font-size="15" font-weight="700" letter-spacing="3">PHARMACY OPERATIONS, IN CONTROL</text>
+      <text x="70" y="323" fill="url(#flyerEmerald)" font-size="78" font-weight="900" letter-spacing="-3">Audit.</text>
+      <text x="70" y="411" fill="url(#flyerEmerald)" font-size="78" font-weight="900" letter-spacing="-3">Track.</text>
+      <text x="70" y="499" fill="url(#flyerEmerald)" font-size="78" font-weight="900" letter-spacing="-3">Grow.</text>
+      <text x="76" y="552" fill="#f8fafc" font-size="21" font-weight="500">FEFO point of sale, batch-level stock control,</text>
+      <text x="76" y="584" fill="#f8fafc" font-size="21" font-weight="500">itemized sales audit &amp; offline cloud sync.</text>
+      <g>
+        <rect x="76" y="614" width="249" height="35" rx="17.5" fill="#13203B" stroke="#059669" stroke-opacity=".7"/>
+        <circle cx="96" cy="631.5" r="5" fill="#10B981"/>
+        <text x="111" y="637" fill="#f8fafc" font-size="13" font-weight="700" letter-spacing=".5">BUILT FOR PHARMACY TEAMS</text>
+      </g>
+
+      <g transform="rotate(-5 835 420)">
+        <rect x="688" y="194" width="327" height="466" rx="34" fill="#000" opacity=".55" filter="url(#deviceShadow)"/>
+        <rect x="683" y="181" width="327" height="466" rx="31" fill="#090F1D" stroke="#10B981" stroke-width="2.2"/>
+        <rect x="697" y="196" width="299" height="436" rx="21" fill="url(#screenGlow)"/>
+        <rect x="798" y="188" width="97" height="8" rx="4" fill="#13203B"/>
+        <text x="718" y="230" fill="#fff" font-size="16" font-weight="800">PharmaAudit <tspan fill="#10B981">OS</tspan></text>
+        <circle cx="972" cy="225" r="5" fill="#46d39a"/>
+        <text x="718" y="263" fill="#aebbd2" font-size="11" font-weight="700" letter-spacing="1.5">POINT OF SALE</text>
+        <rect x="715" y="276" width="263" height="76" rx="12" fill="#090F1D" stroke="#13203B"/>
+        <text x="732" y="301" fill="#aebbd2" font-size="11" font-weight="700">TODAY'S SALES</text>
+        <text x="732" y="333" fill="#10B981" font-size="25" font-weight="800">₦ —</text>
+        <rect x="887" y="294" width="72" height="27" rx="13" fill="#163a3a"/>
+        <text x="901" y="312" fill="#73e0b0" font-size="10" font-weight="700">LIVE AUDIT</text>
+        <text x="718" y="379" fill="#aebbd2" font-size="11" font-weight="700" letter-spacing="1">STOCK &amp; BATCHES</text>
+        <rect x="715" y="391" width="263" height="55" rx="10" fill="#13203B"/>
+        <circle cx="736" cy="418" r="8" fill="#059669"/>
+        <text x="753" y="414" fill="#f8fafc" font-size="12" font-weight="700">FEFO batch tracking</text>
+        <text x="753" y="432" fill="#aebbd2" font-size="10">Expiry-aware stock selection</text>
+        <rect x="715" y="456" width="263" height="55" rx="10" fill="#13203B"/>
+        <circle cx="736" cy="483" r="8" fill="#46d39a"/>
+        <text x="753" y="479" fill="#f8fafc" font-size="12" font-weight="700">Itemized sales sheet</text>
+        <text x="753" y="497" fill="#aebbd2" font-size="10">Payment mode &amp; buyer filters</text>
+        <text x="718" y="543" fill="#aebbd2" font-size="11" font-weight="700" letter-spacing="1">RECONCILIATION</text>
+        <rect x="715" y="555" width="80" height="43" rx="9" fill="#143a35"/>
+        <rect x="807" y="555" width="80" height="43" rx="9" fill="#13203B"/>
+        <rect x="899" y="555" width="79" height="43" rx="9" fill="#0F172A"/>
+        <text x="727" y="573" fill="#a7f3d0" font-size="9" font-weight="700">CASH</text>
+        <text x="727" y="589" fill="#fff" font-size="11">₦ —</text>
+        <text x="819" y="573" fill="#bfdbfe" font-size="9" font-weight="700">POS</text>
+        <text x="819" y="589" fill="#fff" font-size="11">₦ —</text>
+        <text x="910" y="573" fill="#ddd6fe" font-size="9" font-weight="700">TRANSFER</text>
+        <text x="910" y="589" fill="#fff" font-size="11">₦ —</text>
+      </g>
+      <text x="746" y="685" fill="#aebbd2" font-size="12" font-weight="600" letter-spacing="1.3">POS &amp; AUDIT WORKSPACE PREVIEW</text>
+
+      <path d="M0 648C179 691 346 747 526 730C728 710 857 633 1080 666V748C880 710 759 765 568 778C339 794 154 738 0 714V648Z" fill="url(#flyerEmerald)" opacity=".72"/>
+      <path d="M0 674C202 723 360 775 550 758C761 739 871 671 1080 697" fill="none" stroke="#A7F3D0" stroke-width="2" opacity=".82"/>
+
+      <text x="72" y="817" fill="#10B981" font-size="15" font-weight="800" letter-spacing="2.4">ONE WORKSPACE. FOUR CORE TOOLS.</text>
+
+      <g filter="url(#cardShadow)">
+        <rect x="70" y="843" width="455" height="144" rx="19" fill="#13203B" stroke="#059669" stroke-opacity=".58"/>
+        <circle cx="111" cy="887" r="20" fill="#13203B"/>
+        <path d="M102 887h18m-9-9v18" stroke="#10B981" stroke-width="2.5" stroke-linecap="round"/>
+        <text x="146" y="884" fill="#fff" font-size="19" font-weight="800">FEFO POS &amp; Dispensing</text>
+        <text x="101" y="925" fill="#c6d0e3" font-size="14">Multi-item cart, retail/wholesale tiers,</text>
+        <text x="101" y="949" fill="#c6d0e3" font-size="14">prescription checks &amp; printable receipts.</text>
+        <text x="101" y="973" fill="#10B981" font-size="11" font-weight="700" letter-spacing="1">DISPENSE BY EARLIEST VALID EXPIRY</text>
+      </g>
+      <g filter="url(#cardShadow)">
+        <rect x="555" y="843" width="455" height="144" rx="19" fill="#13203B" stroke="#059669" stroke-opacity=".58"/>
+        <circle cx="596" cy="887" r="20" fill="#13203B"/>
+        <path d="M587 878h18v18h-18zM591 874v8m10-8v8" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round"/>
+        <text x="631" y="884" fill="#fff" font-size="19" font-weight="800">Stock &amp; Expiry Control</text>
+        <text x="586" y="925" fill="#c6d0e3" font-size="14">Batch receipts, stock adjustments, expiry</text>
+        <text x="586" y="949" fill="#c6d0e3" font-size="14">monitoring, reorder alerts &amp; ABC analysis.</text>
+        <text x="586" y="973" fill="#10B981" font-size="11" font-weight="700" letter-spacing="1">ON-HAND &amp; NON-EXPIRED STOCK</text>
+      </g>
+      <g filter="url(#cardShadow)">
+        <rect x="70" y="1005" width="455" height="144" rx="19" fill="#13203B" stroke="#059669" stroke-opacity=".58"/>
+        <circle cx="111" cy="1049" r="20" fill="#13203B"/>
+        <path d="M101 1057v-14m7 14v-23m7 23v-18m7 18v-29" stroke="#10B981" stroke-width="3" stroke-linecap="round"/>
+        <text x="146" y="1046" fill="#fff" font-size="19" font-weight="800">Sales Audit &amp; Reconciliation</text>
+        <text x="101" y="1087" fill="#c6d0e3" font-size="14">Itemized sales, receipt history and totals</text>
+        <text x="101" y="1111" fill="#c6d0e3" font-size="14">by cash, POS, transfer, USSD &amp; buyer type.</text>
+        <text x="101" y="1135" fill="#10B981" font-size="11" font-weight="700" letter-spacing="1">HASHED STOCK AUDIT LEDGER</text>
+      </g>
+      <g filter="url(#cardShadow)">
+        <rect x="555" y="1005" width="455" height="144" rx="19" fill="#13203B" stroke="#059669" stroke-opacity=".58"/>
+        <circle cx="596" cy="1049" r="20" fill="#13203B"/>
+        <path d="M588 1049a8 8 0 0 1 14-5m0-4v5h-5m5 4a8 8 0 0 1-14 5m0 4v-5h5" fill="none" stroke="#10B981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="631" y="1046" fill="#fff" font-size="19" font-weight="800">Offline &amp; Branch Operations</text>
+        <text x="586" y="1087" fill="#c6d0e3" font-size="14">Offline-first PWA with cloud sync, staff</text>
+        <text x="586" y="1111" fill="#c6d0e3" font-size="14">roles/permissions &amp; founder branch oversight.</text>
+        <text x="586" y="1135" fill="#10B981" font-size="11" font-weight="700" letter-spacing="1">ROLE-BASED ACCESS CONTROL</text>
+      </g>
+
+      <path d="M0 1332L40 1301v31h28v-57l43-33 42 33v57h32v-45l30-23 32 23v45h40v-74l49-35 47 35v74h33v-50l32-26 31 26v50h40v-64l43-29 44 29v64h36v-41l28-23 29 23v41h36v-84l51-39 49 39v84h37v-50l33-25 34 25v50H0Z" fill="#059669" opacity=".4"/>
+      <rect x="0" y="1160" width="1080" height="190" fill="url(#contactOverlay)"/>
+      <path d="M62 1175H1018" stroke="#059669" stroke-opacity=".7"/>
+      <text x="72" y="1212" fill="#10B981" font-size="12" font-weight="800" letter-spacing="2">VISIT THE PLATFORM</text>
+      <text x="72" y="1242" fill="#fff" font-size="21" font-weight="800">pharmaauditos.pythonanywhere.com</text>
+      <text x="72" y="1281" fill="#c6d0e3" font-size="13"><tspan fill="#10B981" font-weight="700">WhatsApp</tspan>  +234 ___ ___ ____</text>
+      <text x="376" y="1281" fill="#c6d0e3" font-size="13"><tspan fill="#10B981" font-weight="700">Phone</tspan>  +234 ___ ___ ____</text>
+      <text x="655" y="1281" fill="#c6d0e3" font-size="13"><tspan fill="#10B981" font-weight="700">Email</tspan>  hello@yourpharmacy.com</text>
+      <text x="72" y="1310" fill="#c6d0e3" font-size="12"><tspan fill="#10B981" font-weight="700">Socials</tspan>  @YourHandle  ·  Edit these contact placeholders for your branch</text>
+      <path d="M0 1331H1080" stroke="#059669" stroke-width="2" opacity=".85"/>
+      <text x="990" y="1310" fill="#A7F3D0" font-size="10" text-anchor="end" letter-spacing="1">PHARMAAUDIT OS</text>
+    </svg>
+  </div>
+  <p class="status" id="downloadStatus" role="status" aria-live="polite"></p>
+</main>
+<script>
+  document.getElementById('downloadFlyer').addEventListener('click', () => {
+    const status = document.getElementById('downloadStatus');
+    const button = document.getElementById('downloadFlyer');
+    const flyer = document.getElementById('promoFlyer');
+    button.disabled = true;
+    status.textContent = 'Preparing your 1080 × 1350 PNG…';
+    const serialized = new XMLSerializer().serializeToString(flyer);
+    const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1080;
+        canvas.height = 1350;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas export is unavailable in this browser.');
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(blob => {
+          URL.revokeObjectURL(svgUrl);
+          button.disabled = false;
+          if (!blob) {
+            status.textContent = 'PNG export failed. Please try a different browser.';
+            return;
+          }
+          const pngUrl = URL.createObjectURL(blob);
+          const downloadLink = document.createElement('a');
+          downloadLink.href = pngUrl;
+          downloadLink.download = 'pharmaaudit-os-flyer-1080x1350.png';
+          downloadLink.click();
+          URL.revokeObjectURL(pngUrl);
+          status.textContent = 'Flyer downloaded as a 1080 × 1350 PNG.';
+        }, 'image/png');
+      } catch (error) {
+        URL.revokeObjectURL(svgUrl);
+        button.disabled = false;
+        status.textContent = error.message || 'PNG export failed.';
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(svgUrl);
+      button.disabled = false;
+      status.textContent = 'Flyer rendering failed. Please try a different browser.';
+    };
+    image.src = svgUrl;
+  });
+</script>
+</body>
+</html>

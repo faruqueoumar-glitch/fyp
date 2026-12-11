@@ -1802,7 +1802,7 @@ class AccountAndPharmacySyncTests(TestCase):
                 },
                 "users": [
                     {
-                        "email": "cashier.sync@pharmaaudit.test",
+                        "email": "Cashier.Sync@PharmaAudit.Test",
                         "first_name": "Ada",
                         "last_name": "Okafor",
                         "role": "CASHIER",
@@ -1835,9 +1835,49 @@ class AccountAndPharmacySyncTests(TestCase):
         self.assertTrue(synced_user.check_password("CashierPass2026!"))
         self.assertFalse(User.objects.filter(email="rogue.super@pharmaaudit.test").exists())
 
+        from django.contrib.auth import authenticate
+        self.assertEqual(synced_user.email, "cashier.sync@pharmaaudit.test")
+        self.assertEqual(
+            authenticate(
+                email="CASHIER.SYNC@PHARMAAUDIT.TEST",
+                password="CashierPass2026!",
+            ),
+            synced_user,
+        )
+        online_login_sync = self.client.post(
+            "/api/auth/offline-login-sync/",
+            data=json.dumps({
+                "email": "CASHIER.SYNC@PHARMAAUDIT.TEST",
+                "password": "CashierPass2026!",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(
+            online_login_sync.status_code,
+            200,
+            online_login_sync.content.decode(),
+        )
+
         pull_resp = self.client.get(f"/api/sync/pull/?pharmacy_id={self.pharmacy.id}")
         self.assertEqual(pull_resp.status_code, 200)
         pull_data = pull_resp.json()
         emails = [u["email"] for u in pull_data["users"]]
         self.assertIn("cashier.sync@pharmaaudit.test", emails)
         self.assertEqual(pull_data["pharmacy"]["shop_name"], "Updated Cloud Pharmacy Name")
+
+    def test_password_sync_rejects_unrecognized_hashes(self):
+        from .sync_views import _is_valid_django_password_hash
+
+        self.assertFalse(_is_valid_django_password_hash("plain$text$not-a-django-hash"))
+
+
+class PromoBannerTests(TestCase):
+    def test_public_flyer_renders_exportable_pharmacy_modules(self):
+        response = self.client.get("/promo-banner/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="promoFlyer"')
+        self.assertContains(response, 'width="1080" height="1350"')
+        self.assertContains(response, "Download PNG Flyer")
+        self.assertContains(response, "FEFO POS &amp; Dispensing")
+        self.assertContains(response, "Sales Audit &amp; Reconciliation")

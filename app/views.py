@@ -893,6 +893,11 @@ def home_view(request):
     return render(request, 'landing.html')
 
 
+def promo_banner_view(request):
+    """Public, self-contained product flyer with a downloadable PNG export."""
+    return render(request, 'promo_banner.html')
+
+
 # FR1 & Dashboard View
 @require_permission('view_stock_dashboard')
 def dashboard_view(request):

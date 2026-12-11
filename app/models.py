@@ -257,12 +257,12 @@ class CustomUserManager(TenantScopedManager, BaseUserManager):
 
     def get_by_natural_key(self, username):
         return self.model.all_objects.get(
-            **{self.model.USERNAME_FIELD: username}
+            email__iexact=str(username or '').strip()
         )
     def create_user(self, email, password=None, **extra_fields):
         if not email:
             raise ValueError('The Email field must be set')
-        email = self.normalize_email(email)
+        email = self.normalize_email(str(email).strip()).lower()
         user = self.model(email=email, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)
@@ -353,6 +353,8 @@ class CustomUser(PharmacyOwnedModel, AbstractUser):
             # Skip tenant pharmacy validation for these limited updates
             super().save(*args, **kwargs)
             return
+        if self.email:
+            self.email = self.email.strip().lower()
         if not self.pha_user_id:
             prefix = 'PHA.OS/FND-' if getattr(self, 'is_superuser', False) else 'PHA.OS/USR-'
             alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
