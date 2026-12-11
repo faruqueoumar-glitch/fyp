@@ -18,6 +18,7 @@ from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.db import transaction
 from django.db.models import Q, Sum, F, Count, Min
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.middleware.csrf import get_token
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
@@ -1519,7 +1520,14 @@ def fefo_dispense_view(request):
     request.session['buyer_type'] = buyer_type
     today = timezone.localdate()
     
-    medications = Medication.objects.all().select_related('section', 'supplier').prefetch_related('batches').order_by('name')
+    medications = (
+        Medication.objects.all()
+        .select_related('section', 'supplier')
+        .prefetch_related('batches')
+        .annotate(sales_frequency=Count('salestransactionitem'))
+        .order_by('-sales_frequency', 'name')
+    )
+    frequent_medications = list(medications[:12])
     
     catalog = {}
     for med in medications:
@@ -1607,7 +1615,9 @@ def fefo_dispense_view(request):
     
     context = {
         'medications': medications,
-        'catalog_json': json.dumps(catalog),
+        'frequent_medications': frequent_medications,
+        'frequent_med_ids': [med.id for med in frequent_medications],
+        'catalog_json': catalog,
         'initial_cart_contents': initial_cart_contents,
         'today_sales_total': float(today_sales_total),
         'today_tx_count': today_tx_count,
@@ -1618,6 +1628,7 @@ def fefo_dispense_view(request):
         'payment_methods': SalesTransaction.PAYMENT_METHODS,
         'selected_med_id': request.GET.get('medication', ''),
         'buyer_type': buyer_type,
+        'csrf_token': get_token(request),
     }
     return render(request, 'inventory/fefo_dispense.html', context)
 
@@ -1655,6 +1666,8 @@ def _resolve_tier_pricing(medication, pack_tier, buyer_type='RETAIL'):
     When buyer_type == 'RETAIL': use standard retail prices.
     """
     tier = (pack_tier or 'UNIT').upper()
+    if tier in ('CARD', 'PACK'):
+        tier = 'SACHET'
     if tier not in ('UNIT', 'SACHET', 'CARTON'):
         tier = 'UNIT'
     
@@ -2259,6 +2272,19 @@ def checkout_and_dispense(request):
 
     try:
         data = _dispense_request_data(request)
+        idempotency_key = str(data.get('client_idempotency_key') or '').strip()
+        processed_checkouts = request.session.get('_dispense_checkout_results', {})
+        if not isinstance(processed_checkouts, dict):
+            processed_checkouts = {}
+        if idempotency_key and idempotency_key in processed_checkouts:
+            cached_payload = processed_checkouts[idempotency_key]
+            if _dispense_wants_json(request):
+                return JsonResponse(cached_payload)
+            messages.success(request, cached_payload.get('message', 'Sale already completed.'))
+            return redirect(
+                'sales_receipt',
+                transaction_ref=cached_payload['transaction_ref'],
+            )
         cart = request.session.get('cart', {})
         if not cart:
             return _respond_dispense_action(
@@ -2537,6 +2563,12 @@ def checkout_and_dispense(request):
             }
 
         checkout_payload['cart_contents'] = _dispense_cart_payload(request)
+        if idempotency_key:
+            processed_checkouts[idempotency_key] = checkout_payload
+            request.session['_dispense_checkout_results'] = dict(
+                list(processed_checkouts.items())[-32:]
+            )
+            request.session.modified = True
         if _dispense_wants_json(request):
             return JsonResponse(checkout_payload)
         messages.success(request, checkout_payload['message'])

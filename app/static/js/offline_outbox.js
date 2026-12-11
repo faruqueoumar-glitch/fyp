@@ -222,6 +222,21 @@
         "sync_outbox_acked",
         nextAcknowledgements
       );
+      try {
+        const key = `pharmaaudit:offline-sales:${tenantId}`;
+        const saved = JSON.parse(global.localStorage.getItem(key) || "[]");
+        if (Array.isArray(saved)) {
+          const acknowledged = new Set(idempotencyKeys.map(String));
+          global.localStorage.setItem(
+            key,
+            JSON.stringify(saved.filter((sale) =>
+              !acknowledged.has(String(sale.client_idempotency_key))
+            ))
+          );
+        }
+      } catch (error) {
+        console.warn("Could not update the local offline sale queue:", error);
+      }
       return nextAcknowledgements;
     }
 

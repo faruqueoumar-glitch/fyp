@@ -1,10 +1,28 @@
-const CACHE_NAME = 'pharmaudit-os-v6';
+const CACHE_NAME = 'pharmaaudit-os-v7';
 const OFFLINE_URL = '/offline/';
 const SYNC_TAG = 'pharmaaudit-outbox-sync';
+const PRECACHE_URLS = [
+  OFFLINE_URL,
+  '/manifest.json',
+  '/static/tailwind.min.css',
+  '/static/js/storage_adapter.js',
+  '/static/js/offline_outbox.js',
+  '/static/js/offline_vault.js',
+  '/static/js/sync_status.js',
+  '/static/js/dispense_pos.js',
+];
+
+function isDispenseNavigation(url) {
+  return url.origin === self.location.origin && url.pathname === '/dispense/';
+}
+
+function isStaticAsset(url) {
+  return url.origin === self.location.origin && url.pathname.startsWith('/static/');
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll([OFFLINE_URL]))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS))
   );
   self.skipWaiting();
 });
@@ -36,7 +54,36 @@ self.addEventListener('fetch', (event) => {
 
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(OFFLINE_URL))
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok && isDispenseNavigation(requestUrl)) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/dispense/', copy));
+          }
+          return response;
+        })
+        .catch(async () => {
+          const dispenseCache = isDispenseNavigation(requestUrl)
+            ? await caches.match('/dispense/')
+            : null;
+          return dispenseCache || caches.match(OFFLINE_URL);
+        })
+    );
+    return;
+  }
+
+  if (isStaticAsset(requestUrl)) {
+    event.respondWith(
+      caches.match(event.request).then((cached) =>
+        cached ||
+        fetch(event.request).then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return response;
+        })
+      )
     );
   }
 });

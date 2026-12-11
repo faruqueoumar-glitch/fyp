@@ -174,6 +174,38 @@
         position: relative;
         margin-bottom: 16px;
     }
+    .pos-quick-select {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 150px auto;
+        gap: 10px;
+        align-items: end;
+        padding: 12px;
+        margin-bottom: 12px;
+        border: 1px solid #d1fae5;
+        border-radius: 14px;
+        background: #f0fdf4;
+    }
+    @media (max-width: 760px) {
+        .pos-quick-select {
+            grid-template-columns: 1fr;
+        }
+    }
+    .pos-quick-select .pos-input {
+        min-height: 38px;
+    }
+    .pos-quick-price {
+        min-height: 38px;
+        display: flex;
+        align-items: center;
+        padding: 8px 12px;
+        border: 1px solid #bbf7d0;
+        border-radius: 10px;
+        background: #ffffff;
+        color: #065f46;
+        font-size: 12px;
+        font-weight: 900;
+        white-space: nowrap;
+    }
     .pos-search-input {
         width: 100%;
         padding: 11px 82px 11px 14px;
@@ -687,7 +719,18 @@
     }
 </style>
 
-<div class="pos-shell">
+<div class="pos-shell"
+     data-dispense-pos
+     data-pharmacy-id="{{ active_pharmacy_id|default:'' }}{% if not active_pharmacy_id %}{{ request.user.pharmacy_id|default:'' }}{% endif %}"
+     data-buyer-type="{{ buyer_type|default:'RETAIL' }}"
+     data-cart-add-url="{% url 'cart_add_item' %}"
+     data-cart-update-url="{% url 'cart_update_item' %}"
+     data-cart-remove-url="{% url 'cart_remove_item' %}"
+     data-cart-clear-url="{% url 'cart_clear' %}"
+     data-cart-contents-url="{% url 'cart_get_contents' %}"
+     data-buyer-type-url="{% url 'cart_set_buyer_type' %}"
+     data-checkout-url="{% url 'checkout_and_dispense' %}"
+     data-interaction-url="{% url 'ai_cart_check' %}">
     <!-- Top KPI Cards & Quick Actions -->
     <div class="pos-top-bar">
         <div class="pos-kpi-group">
@@ -713,7 +756,7 @@
                 <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                 <span>Sales Ledger</span>
             </a>
-            <button type="button" onclick="clearCart()" class="pos-action-btn pos-action-btn-reset">
+            <button type="button" data-action="clear-cart" class="pos-action-btn pos-action-btn-reset">
                 <span>Reset</span>
             </button>
         </div>
@@ -727,27 +770,55 @@
             <div class="pos-panel-header">
                 <h2 class="pos-panel-title">Select Medication from Stock</h2>
                 <div class="pos-view-toggle" role="group" aria-label="Stock display">
-                    <button type="button" class="pos-view-btn active" id="stockListViewBtn" onclick="setCatalogView('list')">Stock List</button>
-                    <button type="button" class="pos-view-btn" id="stockCardsViewBtn" onclick="setCatalogView('cards')">Cards</button>
+                    <button type="button" class="pos-view-btn active" id="stockListViewBtn" data-action="set-view" data-view="list">Stock List</button>
+                    <button type="button" class="pos-view-btn" id="stockCardsViewBtn" data-action="set-view" data-view="cards">Cards</button>
                 </div>
                 <div class="pos-mode-switch" role="group" aria-label="Pricing mode">
-                    <button type="button" id="modeBtnRetail" onclick="setBuyerMode('RETAIL')" class="pos-mode-btn">Retail</button>
-                    <button type="button" id="modeBtnWholesale" onclick="setBuyerMode('WHOLESALE')" class="pos-mode-btn">Wholesale</button>
+                    <button type="button" id="modeBtnRetail" data-action="set-mode" data-mode="RETAIL" class="pos-mode-btn">Retail</button>
+                    <button type="button" id="modeBtnWholesale" data-action="set-mode" data-mode="WHOLESALE" class="pos-mode-btn">Wholesale</button>
                 </div>
-                <select id="buyerTypeSelect" style="display:none;" onchange="onBuyerTypeChange()">
+                <select id="buyerTypeSelect" style="display:none;" aria-label="Buyer type">
                     <option value="RETAIL" {% if buyer_type == 'RETAIL' %}selected{% endif %}>Retail</option>
                     <option value="WHOLESALE" {% if buyer_type == 'WHOLESALE' %}selected{% endif %}>Wholesale</option>
                 </select>
+            </div>
+
+            <div class="pos-quick-select" aria-label="All Stocks Quick-Select">
+                <div>
+                    <label class="pos-field-label" for="allStocksSelect">All Stocks Quick-Select</label>
+                    <select id="allStocksSelect" class="pos-input">
+                        <option value="">Select any active medication...</option>
+                        {% for med in medications %}
+                        <option value="{{ med.id }}" data-search="{{ med.name|lower }} {{ med.sku|lower }}">
+                            {{ med.name }} ({{ med.sku }}) — {{ med.fefo_batch.batch_number|default:"N/A" }} • Exp {{ med.fefo_batch.expiry_date|date:"Y-m-d"|default:"N/A" }} • Qty {{ med.non_expired_stock }} • {{ med.selling_price_per_unit|floatformat:2 }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="pos-field-label" for="allStocksTierSelect">Tier</label>
+                    <select id="allStocksTierSelect" class="pos-input">
+                        <option value="UNIT">Unit</option>
+                        <option value="SACHET">Sachet</option>
+                        <option value="CARD">Card</option>
+                        <option value="PACK">Pack</option>
+                        <option value="CARTON">Carton</option>
+                    </select>
+                </div>
+                <div>
+                    <span class="pos-field-label">Current Price</span>
+                    <div id="allStocksPrice" class="pos-quick-price">₦0.00</div>
+                    <button type="button" id="allStocksAddButton" class="pos-add-btn" style="width:100%;justify-content:center;margin-top:6px;" disabled>+ Add to Cart</button>
+                </div>
             </div>
 
             <!-- Instant Search / Barcode Bar -->
             <div class="pos-search-wrap">
                 <input type="text" id="catalogSearchInput"
                        class="pos-search-input"
-                       placeholder="Search medication, SKU, section, or FEFO batch code..."
-                       oninput="filterCatalogCards()"
-                       onkeydown="handleSearchEnter(event)">
-                <span id="visibleMedCount" class="pos-search-count">{{ medications|length }} items</span>
+                       placeholder="Search all inventory by medication, SKU, section, or FEFO batch..."
+                       autocomplete="off">
+                <span id="visibleMedCount" class="pos-search-count">{{ frequent_medications|length }} frequent items</span>
             </div>
 
             <div id="catalogListContainer" class="pos-catalog-table-wrap">
@@ -764,7 +835,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {% for med in medications %}
+                        {% for med in frequent_medications %}
                         <tr class="pos-catalog-row"
                             data-med-id="{{ med.id }}"
                             data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }} {{ med.fefo_batch.batch_number|default:''|lower }}">
@@ -776,15 +847,17 @@
                             <td>{{ med.fefo_batch.batch_number|default:"N/A" }}<span class="block text-[10px] text-slate-500">{{ med.fefo_batch.expiry_date|date:"Y-m-d"|default:"" }}</span></td>
                             <td>{{ med.non_expired_stock }} {{ med.unit }}</td>
                             <td>
-                                <select id="list-tier-{{ med.id }}" class="pos-tier-select" onchange="syncCatalogTier('{{ med.id }}', this.value)">
+                                <select id="list-tier-{{ med.id }}" class="pos-tier-select" data-action="tier-change" data-med-id="{{ med.id }}" data-source="list">
                                     <option value="UNIT">Unit</option>
                                     <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet</option>
+                                    <option value="CARD">Card</option>
+                                    <option value="PACK">Pack</option>
                                     <option value="CARTON">Carton</option>
                                 </select>
                             </td>
                             <td><span id="list-price-{{ med.id }}">&#8358;{{ med.selling_price_per_unit|floatformat:2 }}</span></td>
                             <td>
-                                <button type="button" class="pos-add-btn" onclick="quickAddMedication('{{ med.id }}', document.getElementById('list-tier-{{ med.id }}').value)" {% if med.non_expired_stock <= 0 %}disabled{% endif %}>+ Add</button>
+                                <button type="button" class="pos-add-btn" data-action="add-medication" data-med-id="{{ med.id }}" data-tier-source="list-tier-{{ med.id }}" {% if med.non_expired_stock <= 0 %}disabled{% endif %}>+ Add</button>
                             </td>
                         </tr>
                         {% empty %}
@@ -796,7 +869,7 @@
 
             <!-- Cards view retains the full existing quick-add controls. -->
             <div id="catalogGridContainer" class="pos-med-grid" style="display:none;">
-                {% for med in medications %}
+                {% for med in frequent_medications %}
                 <div class="pos-med-card"
                      data-med-id="{{ med.id }}"
                      data-search="{{ med.name|lower }} {{ med.sku|lower }} {{ med.section.name|default:''|lower }} {{ med.fefo_batch.batch_number|default:''|lower }}">
@@ -817,7 +890,7 @@
                         </div>
                     </div>
 
-                    <form class="pos-med-add-form" method="POST" action="{% url 'cart_add_item' %}" onsubmit="submitCartAdd(event)">
+                    <form class="pos-med-add-form" method="POST" action="{% url 'cart_add_item' %}" data-cart-add-form>
                         {% csrf_token %}
                         <input type="hidden" name="medication_id" value="{{ med.id }}">
                         <input type="hidden" name="quantity" value="1">
@@ -825,9 +898,11 @@
 
                         <div>
                             <label class="pos-tier-label" for="card-tier-{{ med.id }}">Package tier</label>
-                            <select id="card-tier-{{ med.id }}" name="pack_tier" class="pos-tier-select" onchange="refreshCardPricing('{{ med.id }}')">
+                            <select id="card-tier-{{ med.id }}" name="pack_tier" class="pos-tier-select" data-action="tier-change" data-med-id="{{ med.id }}" data-source="card">
                                 <option value="UNIT">Unit (1)</option>
                                 <option value="SACHET" {% if med.units_per_sachet > 1 %}selected{% endif %}>Sachet ({{ med.units_per_sachet }})</option>
+                                <option value="CARD">Card ({{ med.units_per_sachet }})</option>
+                                <option value="PACK">Pack ({{ med.units_per_sachet }})</option>
                                 <option value="CARTON">Carton ({{ med.units_per_carton }})</option>
                             </select>
                         </div>
@@ -873,7 +948,7 @@
                 </div>
                 <div>
                     <label class="pos-field-label" for="paymentMethodSelect">Payment Mode <span style="color:#e11d48;">*</span></label>
-                    <select id="paymentMethodSelect" name="payment_method" class="pos-input" onchange="toggleCashTender()">
+                    <select id="paymentMethodSelect" name="payment_method" class="pos-input">
                         {% for code, label in payment_methods %}
                         <option value="{{ code }}" {% if code == 'CASH' %}selected{% endif %}>{{ label }}</option>
                         {% endfor %}
@@ -905,9 +980,9 @@
                         <div class="pos-cart-item-sub">{{ item.tier_label|default:item.unit }} ({{ item.base_units|default:item.quantity }} {{ item.unit }})</div>
                     </div>
                     <div class="pos-stepper">
-                        <button type="button" class="pos-step-btn" onclick="updateCartItemQty('{{ item.cart_key|escapejs }}', {{ item.pack_quantity|add:'-1' }})">-</button>
+                        <button type="button" class="pos-step-btn" data-action="change-quantity" data-cart-key="{{ item.cart_key }}" data-quantity="{{ item.pack_quantity|add:'-1' }}">-</button>
                         <span class="pos-step-qty">{{ item.pack_quantity }}</span>
-                        <button type="button" class="pos-step-btn" onclick="updateCartItemQty('{{ item.cart_key|escapejs }}', {{ item.pack_quantity|add:'1' }})">+</button>
+                        <button type="button" class="pos-step-btn" data-action="change-quantity" data-cart-key="{{ item.cart_key }}" data-quantity="{{ item.pack_quantity|add:'1' }}">+</button>
                     </div>
                     <div class="pos-cart-row-right">
                         <span class="pos-cart-row-price">₦{{ item.subtotal }}</span>
@@ -947,7 +1022,7 @@
                 <div class="pos-form-grid-2" style="margin-bottom:10px;">
                     <div>
                         <label class="pos-field-label" for="cashTenderInput">Cash Tendered (₦)</label>
-                        <input type="number" id="cashTenderInput" name="cash_tendered" form="checkoutForm" class="pos-input" min="0" step="100" placeholder="e.g. 10000" oninput="calculateChange()">
+                        <input type="number" id="cashTenderInput" name="cash_tendered" form="checkoutForm" class="pos-input" min="0" step="100" placeholder="e.g. 10000">
                     </div>
                     <div>
                         <label class="pos-field-label">Change Due (₦)</label>
@@ -967,7 +1042,7 @@
                         <strong id="cartInteractionSeverity" style="display:block;margin-bottom:3px;">Clinical interaction alert</strong>
                         <span id="cartInteractionSummary"></span>
                     </div>
-                    <button type="button" onclick="dismissCartInteractionAlert()" aria-label="Dismiss interaction alert" style="border:0;background:transparent;color:inherit;font-size:18px;line-height:1;cursor:pointer;">&times;</button>
+                    <button type="button" data-action="dismiss-interaction" aria-label="Dismiss interaction alert" style="border:0;background:transparent;color:inherit;font-size:18px;line-height:1;cursor:pointer;">&times;</button>
                 </div>
             </div>
 
@@ -1079,13 +1154,13 @@
         </div>
 
         <div class="no-print" style="padding:14px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; gap:10px;">
-            <button type="button" onclick="printReceiptArea()" style="padding:10px 16px; background:#0b132b; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
+            <button type="button" data-action="print-receipt" style="padding:10px 16px; background:#0b132b; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
                 Print Receipt
             </button>
-            <button id="modalBluetoothPrint" type="button" onclick="printBluetoothReceipt()" style="display:none; padding:10px 12px; background:#334155; color:#ffffff; border:none; border-radius:10px; font-size:11px; font-weight:800; cursor:pointer;">
+            <button id="modalBluetoothPrint" type="button" data-action="print-bluetooth" style="display:none; padding:10px 12px; background:#334155; color:#ffffff; border:none; border-radius:10px; font-size:11px; font-weight:800; cursor:pointer;">
                 Bluetooth ESC/POS
             </button>
-            <button type="button" onclick="closeReceiptModal()" style="padding:10px 18px; background:#10b981; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
+            <button type="button" data-action="close-receipt" style="padding:10px 18px; background:#10b981; color:#ffffff; border:none; border-radius:10px; font-size:12px; font-weight:800; cursor:pointer;">
                 + Start Next Sale
             </button>
         </div>
@@ -1100,8 +1175,12 @@
     </div>
 </div>
 
+{{ catalog_json|json_script:"dispense-catalog" }}
 {{ initial_cart_contents|json_script:"initial-dispense-cart" }}
-<script>
+{{ frequent_med_ids|json_script:"dispense-frequent-ids" }}
+{{ csrf_token|json_script:"dispense-csrf" }}
+{% comment %}
+<script type="text/plain" id="legacy-dispense-script">
     const CATALOG = {{ catalog_json|safe }};
     const INITIAL_CART = JSON.parse(document.getElementById('initial-dispense-cart').textContent);
     const OFFLINE_PHARMACY_ID = document.getElementById('syncPill')?.dataset.pharmacyId || '';
@@ -2260,4 +2339,7 @@
         window.PharmaAuditAndroid.printEscPos(lines.join('\n'));
     }
 </script>
+{% endcomment %}
+{% load static %}
+<script defer src="{% static 'js/dispense_pos.js' %}?v=20261211"></script>
 {% endblock %}

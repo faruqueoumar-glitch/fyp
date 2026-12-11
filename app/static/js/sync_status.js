@@ -306,6 +306,9 @@
       }
       const payload = await response.json();
       await global.PharmaAuditOfflineVault.savePullResponse(payload, pharmacyId);
+      global.dispatchEvent(new CustomEvent("pharmaaudit:catalog-sync", {
+        detail: { pharmacyId },
+      }));
       cloudAvailable = !nativeOffline;
       const pendingCount = await getPendingCount();
       backoffDelayMs = 15000;

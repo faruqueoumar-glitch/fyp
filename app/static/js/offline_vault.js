@@ -31,6 +31,26 @@
     ].join("-");
   }
 
+  function localSalesKey(pharmacyId) {
+    return `pharmaaudit:offline-sales:${pharmacyId}`;
+  }
+
+  function queueLocalSale(pharmacyId, sale) {
+    try {
+      const key = localSalesKey(pharmacyId);
+      const saved = JSON.parse(global.localStorage.getItem(key) || "[]");
+      const sales = Array.isArray(saved) ? saved : [];
+      if (!sales.some((item) =>
+        item.client_idempotency_key === sale.client_idempotency_key
+      )) {
+        sales.push(sale);
+        global.localStorage.setItem(key, JSON.stringify(sales));
+      }
+    } catch (error) {
+      console.warn("Could not mirror the pending offline sale to localStorage:", error);
+    }
+  }
+
   function assertSalePermission(capability) {
     if (
       !capability ||
@@ -387,6 +407,7 @@
           idempotency_key: saleToSave.client_idempotency_key,
         }
       );
+      queueLocalSale(tenantId, saleToSave);
       return saleToSave;
     }
 

@@ -366,27 +366,7 @@
 <!-- Service Worker Registration -->
     <script>
     window.addEventListener('load', async () => {
-      const localDesktopHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
-      if ('caches' in window) {
-        try {
-          const cacheNames = localDesktopHost
-            ? await caches.keys()
-            : ['pharmaaudit-v1', 'pharmaaudit-v2'];
-          await Promise.all(cacheNames.map(name => caches.delete(name)));
-        } catch (error) {
-          console.error('Could not clear service worker caches:', error);
-        }
-      }
       if ('serviceWorker' in navigator) {
-        if (localDesktopHost) {
-          try {
-            const registrations = await navigator.serviceWorker.getRegistrations();
-            await Promise.all(registrations.map(registration => registration.unregister()));
-          } catch (error) {
-            console.error('Could not unregister local service workers:', error);
-          }
-          return;
-        }
         navigator.serviceWorker.register('/sw.js')
           .then(registration => {
             console.log('SW registered: ', registration);
@@ -484,6 +464,7 @@
         // The draft will be cleared by the server response handler if needed
       });
     });
+    </script>
     {% endblock %}
 
     <!-- Founder Console Mobile Sidebar Toggle -->

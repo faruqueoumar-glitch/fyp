@@ -768,6 +768,59 @@ class DispensingBuyerPricingTests(TestCase):
             _resolve_tier_pricing(self.medication, 'UNIT', 'WHOLESALE')[3],
             Decimal('13.50'),
         )
+        self.assertEqual(
+            _resolve_tier_pricing(self.medication, 'CARD', 'RETAIL')[3],
+            Decimal('1800.00'),
+        )
+        self.assertEqual(
+            _resolve_tier_pricing(self.medication, 'PACK', 'RETAIL')[3],
+            Decimal('1800.00'),
+        )
+
+    def test_dispense_page_renders_all_stock_picker_and_frequent_sales(self):
+        response = self.client.get(reverse('fefo_dispense'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'All Stocks Quick-Select')
+        self.assertContains(response, 'id="allStocksSelect"')
+        self.assertContains(response, 'id="allStocksTierSelect"')
+        self.assertContains(response, 'frequent items')
+        self.assertContains(response, 'data-dispense-pos')
+        self.assertContains(response, 'id="dispense-catalog"')
+        self.assertContains(response, 'id="initial-dispense-cart"')
+        self.assertContains(response, 'js/dispense_pos.js')
+        self.assertNotContains(response, 'onclick="updateCartItemQty')
+        self.assertNotContains(response, 'onchange="syncCatalogTier')
+        self.assertNotContains(response, 'oninput="filterCatalogCards')
+
+    def test_checkout_idempotency_reuses_completed_sale_payload(self):
+        self._post_json(reverse('cart_add_item'), {
+            'medication_id': self.medication.pk,
+            'quantity': 1,
+            'pack_tier': 'UNIT',
+            'buyer_type': 'RETAIL',
+        })
+        payload = {
+            'client_idempotency_key': '11111111-1111-4111-8111-111111111111',
+            'patient_info': 'Idempotency Test',
+            'payment_method': 'CASH',
+            'buyer_type': 'RETAIL',
+        }
+        first = self._post_json(reverse('checkout_and_dispense'), payload)
+        second = self._post_json(reverse('checkout_and_dispense'), payload)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(
+            first.json()['transaction_ref'],
+            second.json()['transaction_ref'],
+        )
+        self.assertEqual(
+            SalesTransaction.objects.filter(
+                transaction_ref=first.json()['transaction_ref']
+            ).count(),
+            1,
+        )
 
     def test_cart_add_accepts_medication_uuid(self):
         response = self._post_json('/dispense/cart/add/', {
@@ -993,8 +1046,7 @@ class DispensingBuyerPricingTests(TestCase):
         self.assertContains(dispensing_page, 'value="RETAIL"')
         self.assertContains(dispensing_page, 'value="WHOLESALE"')
         self.assertContains(dispensing_page, 'Wholesale Discount Saved (₦)')
-        self.assertContains(dispensing_page, 'processOfflineCheckout')
-        self.assertContains(dispensing_page, 'Offline Verified — Pending Cloud Sync')
+        self.assertContains(dispensing_page, 'js/dispense_pos.js')
 
     def test_sales_history_filters_and_exports_itemized_audit(self):
         sales_tx = SalesTransaction.objects.create(
